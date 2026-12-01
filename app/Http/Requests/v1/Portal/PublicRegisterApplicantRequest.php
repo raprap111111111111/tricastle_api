@@ -87,6 +87,22 @@ class PublicRegisterApplicantRequest extends FormRequest
             'emergency_contact_phone'        => $this->filled('emergency_contact_phone') ? trim($this->input('emergency_contact_phone')) : null,
             'emergency_contact_address'      => $this->filled('emergency_contact_address') ? trim($this->input('emergency_contact_address')) : null,
         ]);
+
+        // Normalize educations (convert 'graduated' -> 'graduate')
+        if ($this->has('educations') && is_array($this->input('educations'))) {
+            $educations = array_map(function ($edu) {
+                if (is_array($edu) && isset($edu['education_status'])) {
+                    $status = strtolower(trim($edu['education_status']));
+                    if ($status === 'graduated') {
+                        $status = 'graduate';
+                    }
+                    $edu['education_status'] = $status;
+                }
+                return $edu;
+            }, $this->input('educations'));
+
+            $this->merge(['educations' => $educations]);
+        }
     }
 
     public function rules(): array
@@ -166,6 +182,52 @@ class PublicRegisterApplicantRequest extends FormRequest
             'emergency_contact_relationship' => ['required', 'string', 'max:50'],
             'emergency_contact_phone'        => ['required', 'string', 'max:30'],
             'emergency_contact_address'      => ['nullable', 'string', 'max:255'],
+
+            // ── Educations ─────────────────────────────────────────────
+            'educations'                        => ['nullable', 'array'],
+            'educations.*.education_level'      => ['required_with:educations', 'string'],
+            'educations.*.education_status'     => ['required_with:educations', 'string'],
+            'educations.*.school_name'          => ['required_with:educations', 'string', 'max:200'],
+            'educations.*.course'               => ['nullable', 'string', 'max:150'],
+            'educations.*.year_started'         => ['nullable', 'integer', 'min:1950', 'max:2099'],
+            'educations.*.year_ended'           => ['nullable', 'integer', 'min:1950', 'max:2099'],
+            'educations.*.honors'               => ['nullable', 'string', 'max:150'],
+            'educations.*.remarks'              => ['nullable', 'string', 'max:255'],
+
+            // ── Employments ────────────────────────────────────────────
+            'employments'                       => ['nullable', 'array'],
+            'employments.*.company_name'        => ['required_with:employments', 'string', 'max:200'],
+            'employments.*.position'            => ['required_with:employments', 'string', 'max:150'],
+            'employments.*.industry'            => ['nullable', 'string', 'max:100'],
+            'employments.*.job_description'     => ['nullable', 'string'],
+            'employments.*.date_started'        => ['nullable', 'date'],
+            'employments.*.date_ended'          => ['nullable', 'date'],
+            'employments.*.is_current'          => ['nullable', 'boolean'],
+            'employments.*.country'             => ['nullable', 'string', 'max:100'],
+            'employments.*.city'                => ['nullable', 'string', 'max:100'],
+            'employments.*.salary'              => ['nullable', 'numeric', 'min:0'],
+            'employments.*.salary_currency'     => ['nullable', 'string', 'max:10'],
+            'employments.*.reason_for_leaving'  => ['nullable', 'string', 'max:255'],
+
+            // ── Lifestyle ──────────────────────────────────────────────
+            'lifestyle'                         => ['nullable', 'array'],
+            'lifestyle.is_smoking'              => ['nullable', 'boolean'],
+            'lifestyle.is_drinking_alcohol'     => ['nullable', 'boolean'],
+            'lifestyle.is_using_drugs'          => ['nullable', 'boolean'],
+            'lifestyle.smoking_frequency'       => ['nullable', 'string', 'max:100'],
+            'lifestyle.drinking_frequency'      => ['nullable', 'string', 'max:100'],
+            'lifestyle.drugs_notes'             => ['nullable', 'string', 'max:255'],
+            'lifestyle.has_medical_condition'   => ['nullable', 'boolean'],
+            'lifestyle.medical_notes'           => ['nullable', 'string', 'max:255'],
+            'lifestyle.has_allergies'           => ['nullable', 'boolean'],
+            'lifestyle.allergies_notes'         => ['nullable', 'string', 'max:255'],
+
+            // ── Tattoos ────────────────────────────────────────────────
+            'tattoos'                           => ['nullable', 'array'],
+            'tattoos.*.location'                => ['required_with:tattoos', 'string', 'max:150'],
+            'tattoos.*.size'                    => ['nullable', 'string'],
+            'tattoos.*.description'             => ['nullable', 'string', 'max:255'],
+            'tattoos.*.is_visible'              => ['nullable', 'boolean'],
         ];
     }
 }

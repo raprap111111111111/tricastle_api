@@ -89,7 +89,26 @@ class PublicRegisterApplicantAction
                 'emergency_contact_address'      => $dto->emergencyContactAddress,
             ]);
 
-            // 2. Create Portal Account (status: disabled prevents login until staff accepts)
+
+            // 2. Save Relational Child Records
+            if (!empty($dto->educations)) {
+                $applicant->educations()->createMany($dto->educations);
+            }
+
+            if (!empty($dto->employments)) {
+                $applicant->employments()->createMany($dto->employments);
+            }
+
+            if (!empty($dto->lifestyle)) {
+                $applicant->lifestyle()->create($dto->lifestyle);
+            }
+
+            if (!empty($dto->tattoos)) {
+                $applicant->tattoos()->createMany($dto->tattoos);
+            }
+
+
+            // 3. Create Portal Account (status: disabled prevents login until staff accepts)
             $account = ApplicantPortalAccount::create([
                 'applicant_id' => $applicant->id,
                 'email'        => $dto->email,

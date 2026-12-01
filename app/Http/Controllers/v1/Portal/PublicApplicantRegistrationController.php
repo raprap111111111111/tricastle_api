@@ -64,7 +64,7 @@ class PublicApplicantRegistrationController extends Controller
      * 🟢 Public Registration Submit
      * POST /api/v1/public/apply
      */
-    public function store(
+        public function store(
         PublicRegisterApplicantRequest $request,
         PublicRegisterApplicantAction $action
     ): JsonResponse {
@@ -74,20 +74,19 @@ class PublicApplicantRegistrationController extends Controller
         $applicant = $result['applicant'];
         $account   = $result['account'];
 
-        $statusValue = is_object($applicant->status) && isset($applicant->status->value)
-            ? $applicant->status->value
-            : (string) $applicant->status;
+        // Eager load child relations so full data is returned in the response
+        $applicant->load([
+            'educations',
+            'employments',
+            'lifestyle',
+            'tattoos',
+        ]);
 
         return response()->json([
             'success'   => true,
             'message'   => 'Registration successful. Your application is pending staff validation.',
-            'applicant' => [
-                'id'             => $applicant->id,
-                'applicant_code' => $applicant->applicant_code,
-                'full_name'      => $applicant->full_name,
-                'status'         => $statusValue,
-            ],
-            'account' => [
+            'applicant' => $applicant,
+            'account'   => [
                 'id'    => $account->id,
                 'email' => $account->email,
             ],
