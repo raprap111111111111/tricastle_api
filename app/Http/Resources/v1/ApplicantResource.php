@@ -102,6 +102,7 @@ class ApplicantResource extends JsonResource
                     'monthly_salary'           => $ab->monthly_salary,
                     'salary_currency'          => $ab->salary_currency,
                     'contract_duration_months' => $ab->contract_duration_months,
+                    
                     'cancelled_at'             => $ab->cancelled_at?->toIso8601String(),
                     'cancellation_reason'      => $ab->cancellation_reason,
                     'batch' => $ab->relationLoaded('batch') && $ab->batch ? [

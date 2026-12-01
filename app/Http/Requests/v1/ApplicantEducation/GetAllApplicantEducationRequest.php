@@ -2,8 +2,8 @@
 
 namespace App\Http\Requests\v1\ApplicantEducation;
 
-use App\Domain\ApplicantEducation\Enums\EducationLevel;
-use App\Domain\ApplicantEducation\Enums\EducationStatus;
+use App\Enums\EducationLevel;
+use App\Enums\EducationStatus;
 use App\Models\ApplicantEducation;
 use Illuminate\Foundation\Http\FormRequest;
 

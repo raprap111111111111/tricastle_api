@@ -14,5 +14,6 @@ final readonly class UpdateApplicantEducationDTO
         public ?int    $yearStarted = null,
         public ?int    $yearEnded = null,
         public ?string $honors = null,
+        public ?string $remarks = null,
     ) {}
 }

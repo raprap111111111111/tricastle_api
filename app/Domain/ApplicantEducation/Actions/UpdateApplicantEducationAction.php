@@ -22,6 +22,7 @@ class UpdateApplicantEducationAction
             'year_started'     => $dto->yearStarted,
             'year_ended'       => $dto->yearEnded,
             'honors'           => $dto->honors,
+            'remarks'          => $dto->remarks,
         ], fn ($value) => $value !== null);
 
         return $this->repository->update($education->id, $payload);

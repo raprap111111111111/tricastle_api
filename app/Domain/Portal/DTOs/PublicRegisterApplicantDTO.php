@@ -8,6 +8,7 @@ use App\Http\Requests\v1\Portal\PublicRegisterApplicantRequest;
 class PublicRegisterApplicantDTO
 {
     public function __construct(
+        // Core & Personal
         public string $firstName,
         public string $lastName,
         public string $dateOfBirth,
@@ -15,23 +16,70 @@ class PublicRegisterApplicantDTO
         public string $password,
         public ?string $middleName = null,
         public ?string $suffix = null,
-        public ?string $phone = null,
-        public ?string $mobile = null,
+        public ?string $birthplace = null,
+        public ?string $religion = null,
+        public ?string $nationality = 'Filipino',
         public ?string $gender = null,
         public ?CivilStatus $civilStatus = null,
+        public ?int $numberOfChildren = 0,
+        public ?string $phone = null,
+        public ?string $mobile = null,
+        public ?string $facebookUrl = null,
+
+        // Physical
+        public ?float $heightCm = null,
+        public ?float $weightKg = null,
+        public ?string $dominantHand = null,
+        public ?string $bloodType = null,
+
+        // Address
         public ?string $currentAddress = null,
+        public ?string $permanentAddress = null,
         public ?string $city = null,
         public ?string $province = null,
+        public ?string $postalCode = null,
+
+        // Passport & IDs
+        public ?string $passportNumber = null,
+        public ?string $passportExpiry = null,
+        public ?string $sssNumber = null,
+        public ?string $tinNumber = null,
+        public ?string $philhealthNumber = null,
+        public ?string $pagibigNumber = null,
+
+        // Position & Deployment
         public ?string $appliedPosition = null,
         public ?string $skillCategory = null,
         public ?string $tradeOrOccupation = null,
+        public ?bool $understandsBasicEnglish = true,
         public ?string $jlptLevel = null,
         public ?bool $willingToBeDeployed = true,
+        public ?bool $japanDeploymentReady = false,
+        public ?string $preferredWorkLocation = null,
         public ?bool $previousJapanExperience = false,
         public ?int $yearsJapanExperience = 0,
+        public ?bool $hasTitpCertificate = false,
+        public ?string $titpOccupation = null,
+        public ?bool $sswEligible = false,
+        public ?float $expectedSalary = null,
+        public ?string $expectedSalaryCurrency = 'JPY',
+
+        // Family
+        public ?string $fatherName = null,
+        public ?string $fatherOccupation = null,
+        public ?string $fatherContact = null,
+        public ?string $motherName = null,
+        public ?string $motherOccupation = null,
+        public ?string $motherContact = null,
+        public ?string $spouseName = null,
+        public ?string $spouseOccupation = null,
+        public ?string $spouseContact = null,
+
+        // Emergency Contact
         public ?string $emergencyContactName = null,
         public ?string $emergencyContactRelationship = null,
         public ?string $emergencyContactPhone = null,
+        public ?string $emergencyContactAddress = null,
     ) {}
 
     public static function fromRequest(PublicRegisterApplicantRequest $request): self
@@ -46,30 +94,71 @@ class PublicRegisterApplicantDTO
         }
 
         return new self(
-            firstName:             $v['first_name'],
-            lastName:              $v['last_name'],
-            dateOfBirth:           $v['date_of_birth'],
-            email:                 $v['email'],
-            password:              $v['password'],
-            middleName:            $v['middle_name'] ?? null,
-            suffix:                $v['suffix'] ?? null,
-            phone:                 $v['phone'] ?? null,
-            mobile:                $v['mobile'] ?? null,
-            gender:                $v['gender'] ?? null,
-            civilStatus:           $civilStatusEnum,
-            currentAddress:        $v['current_address'] ?? null,
-            city:                  $v['city'] ?? null,
-            province:              $v['province'] ?? null,
-            appliedPosition:       $v['applied_position'] ?? null,
-            skillCategory:         $v['skill_category'] ?? null,
-            tradeOrOccupation:     $v['trade_or_occupation'] ?? null,
-            jlptLevel:             $v['jlpt_level'] ?? null,
-            willingToBeDeployed:   $v['willing_to_be_deployed'] ?? true,
-            previousJapanExperience: $v['previous_japan_experience'] ?? false,
-            yearsJapanExperience:  $v['years_japan_experience'] ?? 0,
+            firstName:                    $v['first_name'],
+            lastName:                     $v['last_name'],
+            dateOfBirth:                  $v['date_of_birth'],
+            email:                        $v['email'],
+            password:                     $v['password'],
+            middleName:                   $v['middle_name'] ?? null,
+            suffix:                       $v['suffix'] ?? null,
+            birthplace:                   $v['birthplace'] ?? null,
+            religion:                     $v['religion'] ?? null,
+            nationality:                  $v['nationality'] ?? 'Filipino',
+            gender:                       $v['gender'] ?? null,
+            civilStatus:                  $civilStatusEnum,
+            numberOfChildren:             isset($v['number_of_children']) ? (int) $v['number_of_children'] : 0,
+            phone:                        $v['phone'] ?? null,
+            mobile:                       $v['mobile'] ?? null,
+            facebookUrl:                  $v['facebook_url'] ?? null,
+
+            heightCm:                     isset($v['height_cm']) ? (float) $v['height_cm'] : null,
+            weightKg:                     isset($v['weight_kg']) ? (float) $v['weight_kg'] : null,
+            dominantHand:                 $v['dominant_hand'] ?? null,
+            bloodType:                    $v['blood_type'] ?? null,
+
+            currentAddress:               $v['current_address'] ?? null,
+            permanentAddress:             $v['permanent_address'] ?? null,
+            city:                         $v['city'] ?? null,
+            province:                     $v['province'] ?? null,
+            postalCode:                   $v['postal_code'] ?? null,
+
+            passportNumber:               $v['passport_number'] ?? null,
+            passportExpiry:               $v['passport_expiry'] ?? null,
+            sssNumber:                    $v['sss_number'] ?? null,
+            tinNumber:                    $v['tin_number'] ?? null,
+            philhealthNumber:             $v['philhealth_number'] ?? null,
+            pagibigNumber:                $v['pagibig_number'] ?? null,
+
+            appliedPosition:              $v['applied_position'] ?? null,
+            skillCategory:                $v['skill_category'] ?? null,
+            tradeOrOccupation:            $v['trade_or_occupation'] ?? null,
+            understandsBasicEnglish:      $v['understands_basic_english'] ?? true,
+            jlptLevel:                    $v['jlpt_level'] ?? null,
+            willingToBeDeployed:          $v['willing_to_be_deployed'] ?? true,
+            japanDeploymentReady:         $v['japan_deployment_ready'] ?? false,
+            preferredWorkLocation:        $v['preferred_work_location'] ?? null,
+            previousJapanExperience:      $v['previous_japan_experience'] ?? false,
+            yearsJapanExperience:         isset($v['years_japan_experience']) ? (int) $v['years_japan_experience'] : 0,
+            hasTitpCertificate:           $v['has_titp_certificate'] ?? false,
+            titpOccupation:               $v['titp_occupation'] ?? null,
+            sswEligible:                  $v['ssw_eligible'] ?? false,
+            expectedSalary:               isset($v['expected_salary']) ? (float) $v['expected_salary'] : null,
+            expectedSalaryCurrency:       $v['expected_salary_currency'] ?? 'JPY',
+
+            fatherName:                   $v['father_name'] ?? null,
+            fatherOccupation:             $v['father_occupation'] ?? null,
+            fatherContact:                $v['father_contact'] ?? null,
+            motherName:                   $v['mother_name'] ?? null,
+            motherOccupation:             $v['mother_occupation'] ?? null,
+            motherContact:                $v['mother_contact'] ?? null,
+            spouseName:                   $v['spouse_name'] ?? null,
+            spouseOccupation:             $v['spouse_occupation'] ?? null,
+            spouseContact:                $v['spouse_contact'] ?? null,
+
             emergencyContactName:         $v['emergency_contact_name'] ?? null,
             emergencyContactRelationship: $v['emergency_contact_relationship'] ?? null,
             emergencyContactPhone:        $v['emergency_contact_phone'] ?? null,
+            emergencyContactAddress:      $v['emergency_contact_address'] ?? null,
         );
     }
 }

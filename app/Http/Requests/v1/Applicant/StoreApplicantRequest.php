@@ -42,14 +42,14 @@ class StoreApplicantRequest extends FormRequest
             // ── Physical ──────────────────────────────────────────────────
             'height_cm'               => ['nullable', 'numeric', 'min:50',  'max:250'],
             'weight_kg'               => ['nullable', 'numeric', 'min:20',  'max:300'],
-            'dominant_hand'           => ['nullable', Rule::in(['left', 'right', 'both', 'Left Hand', 'Right Hand'])],
+            'dominant_hand'           => ['nullable', Rule::in(['left', 'right', 'both'])],
             'blood_type'              => ['nullable', Rule::in(['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-'])],
 
             // ── Lifestyle (Crucial for AIS) ──────────────────────────────
             'is_smoking'              => ['nullable', 'boolean'],
-            'smoking_frequency'       => ['nullable', 'string', 'max:100'],
+            'smoking_frequency'       => ['nullable', 'string', 'max:100', 'required_if:is_smoking,true'],
             'is_drinking_alcohol'     => ['nullable', 'boolean'],
-            'drinking_frequency'      => ['nullable', 'string', 'max:100'],
+            'drinking_frequency'      => ['nullable', 'string', 'max:100', 'required_if:is_drinking_alcohol,true'],
 
             // ── Address ───────────────────────────────────────────────────
             'current_address'         => ['nullable', 'string', 'max:500'],
@@ -60,7 +60,7 @@ class StoreApplicantRequest extends FormRequest
 
             // ── Passport / IDs ────────────────────────────────────────────
             'passport_number'            => ['nullable', 'string', 'max:50'],
-            'passport_expiry'            => ['nullable', 'date', 'after:today'],
+            'passport_expiry'            => ['nullable', 'date'],
             'passport_issuing_office_id' => ['nullable', 'integer', 'exists:passport_issuing_offices,id'],
             'sss_number'                 => ['nullable', 'string', 'max:50'],
             'tin_number'                 => ['nullable', 'string', 'max:50'],
@@ -87,7 +87,7 @@ class StoreApplicantRequest extends FormRequest
                 'integer',
                 'min:0',
                 'max:50',
-                'required_if:previous_japan_experience,true',
+                Rule::requiredIf(fn () => (bool) $this->input('previous_japan_experience')),
             ],
 
             // ── Certifications ────────────────────────────────────────────
@@ -96,7 +96,7 @@ class StoreApplicantRequest extends FormRequest
                 'nullable',
                 'string',
                 'max:100',
-                'required_if:has_titp_certificate,true',
+                Rule::requiredIf(fn () => (bool) $this->input('has_titp_certificate')),
             ],
             'ssw_eligible'               => ['nullable', 'boolean'],
 
@@ -117,7 +117,11 @@ class StoreApplicantRequest extends FormRequest
             'spouse_occupation'          => ['nullable', 'string', 'max:100'],
             'spouse_contact'             => ['nullable', 'string', 'max:30'],
             'spouse_salary'              => ['nullable', 'numeric', 'min:0'],
-            'spouse_salary_unit'         => ['nullable', Rule::in(['per_day', 'per_month', 'per_year'])],
+            'spouse_salary_unit'         => [
+                'nullable',
+                'required_with:spouse_salary',
+                Rule::in(['per_day', 'per_month', 'per_year']),
+            ],
             'living_arrangement'         => ['nullable', 'string', 'max:1000'],
             'siblings_description'       => ['nullable', 'string', 'max:1000'],
 
@@ -159,11 +163,9 @@ class StoreApplicantRequest extends FormRequest
     {
         $patch = [];
         foreach ($fields as $field) {
-            if ($this->has($field)) {
-                $patch[$field] = filter_var(
-                    $this->input($field),
-                    FILTER_VALIDATE_BOOLEAN,
-                );
+            // Only coerce if the key exists AND is not null
+            if ($this->has($field) && $this->input($field) !== null && $this->input($field) !== '') {
+                $patch[$field] = filter_var($this->input($field), FILTER_VALIDATE_BOOLEAN);
             }
         }
         $this->merge($patch);

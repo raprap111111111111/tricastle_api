@@ -389,6 +389,9 @@ class Applicant extends Model
             ->using(ApplicantBatch::class);
     }
 
+    // ══════════════════════════════════════════════════════
+    // Additional Relationships
+    // ══════════════════════════════════════════════════════
     public function internships(): HasMany
     {
         return $this->hasMany(ApplicantInternship::class);

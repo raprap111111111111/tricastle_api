@@ -23,6 +23,7 @@ class CreateApplicantEducationAction
             'year_started'     => $dto->yearStarted,
             'year_ended'       => $dto->yearEnded,
             'honors'           => $dto->honors,
+            'remarks'          => $dto->remarks,
         ]);
     }
 }

@@ -73,13 +73,14 @@ class CreateApplicantAction
                 'civil_status'            => $civilStatus?->value ?? $dto->civilStatus,
                 'number_of_children'      => $dto->numberOfChildren,
                 'nationality'             => $dto->nationality,
+                'facebook_url'            => $dto->facebookUrl,
+                'religion'                => $dto->religion,
 
                 // ── AIS / Trade Test ─────────────────────────────────────────
                 'applied_position'        => $dto->appliedPosition,
                 'trade_test_try'          => $dto->tradeTestTry,
                 'trade_test_date'         => $dto->tradeTestDate,
                 'birthplace'              => $dto->birthplace,
-                'religion'                => $dto->religion,
                 'english_proficiency_pct' => $dto->englishProficiencyPct,
 
                 // ── Physical ─────────────────────────────────────────────────

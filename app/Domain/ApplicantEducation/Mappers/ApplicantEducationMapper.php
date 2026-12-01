@@ -43,6 +43,7 @@ class ApplicantEducationMapper
                                 ? (int) $request->validated('year_ended')
                                 : null,
             honors:          $request->validated('honors'),
+            remarks:         $request->validated('remarks'),
         );
     }
 }

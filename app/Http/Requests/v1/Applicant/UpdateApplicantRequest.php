@@ -49,7 +49,7 @@ class UpdateApplicantRequest extends FormRequest
             'height_cm'     => ['sometimes', 'nullable', 'numeric', 'min:50',  'max:250'],
             'weight_kg'     => ['sometimes', 'nullable', 'numeric', 'min:20',  'max:300'],
             'dominant_hand' => ['sometimes', 'nullable', Rule::in(['left', 'right', 'both'])],
-            'blood_type'    => ['sometimes', 'nullable', Rule::in(['A', 'B', 'AB', 'O'])],
+            'blood_type'    => ['sometimes', 'nullable', Rule::in(['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-'])],
 
             // ── Address ───────────────────────────────────────────────────
             'current_address'   => ['sometimes', 'nullable', 'string', 'max:500'],

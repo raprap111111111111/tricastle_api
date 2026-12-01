@@ -14,15 +14,30 @@ class StoreApplicantEducationRequest extends FormRequest
         return $this->user()->can('create', ApplicantEducation::class);
     }
 
+    /**
+     * Automatically default remarks from education_status if remarks is empty
+     */
+    protected function prepareForValidation(): void
+    {
+        if (!$this->filled('remarks') && $this->filled('education_status')) {
+            $this->merge([
+                'remarks' => strtoupper((string) $this->input('education_status')),
+            ]);
+        }
+    }
+
     public function rules(): array
     {
-        $maxYear = (int) date('Y') + 10; // allow up to 10 years ahead (for ongoing)
+        $maxYear = (int) date('Y') + 10;
         $minYear = 1900;
 
         return [
             'applicant_id'     => ['required', 'integer', 'exists:applicants,id'],
 
+            // Strict against EducationLevel enum
             'education_level'  => ['required', 'in:' . implode(',', EducationLevel::values())],
+
+            // Strict against EducationStatus enum
             'education_status' => ['nullable', 'in:' . implode(',', EducationStatus::values())],
 
             'school_name'      => ['required', 'string', 'max:255'],
@@ -35,14 +50,9 @@ class StoreApplicantEducationRequest extends FormRequest
             ],
 
             'honors'           => ['nullable', 'string', 'max:255'],
-        ];
-    }
 
-    public function messages(): array
-    {
-        return [
-            'applicant_id.exists' => 'The selected applicant does not exist.',
-            'year_ended.gte'      => 'Year ended must be greater than or equal to year started.',
+            // 👈 Accepts enum values (GRADUATED, UNDERGRADUATE) OR any custom text!
+            'remarks'          => ['nullable', 'string', 'max:255'],
         ];
     }
 }

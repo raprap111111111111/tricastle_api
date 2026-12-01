@@ -41,6 +41,8 @@ class UpdateApplicantAction
                                             : $dto->civilStatus,
                 'number_of_children' => $dto->numberOfChildren,
                 'nationality'        => $dto->nationality,
+                'facebook_url'       => $dto->facebookUrl,
+                'religion'           => $dto->religion,
 
                 // ── AIS / Trade Test ─────────────────────────────────────────
                 'applied_position'        => $dto->appliedPosition,
