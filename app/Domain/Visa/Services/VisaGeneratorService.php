@@ -27,7 +27,7 @@ class VisaGeneratorService
     }
 
     /**
-     * Case-insensitive template path locator across multiple possible directories.
+     * Case-insensitive template path locator across potential directories.
      */
     public function resolveTemplatePath(): string
     {
@@ -42,13 +42,13 @@ class VisaGeneratorService
         ];
 
         $targetNames = [
+            'VISA_APP.docx',
             'visa_app.docx',
             'visa_application_template.docx',
             'japan_visa.docx',
             'visa_form.docx',
         ];
 
-        // 1. Search directories case-insensitively
         foreach ($directories as $dir) {
             if (! is_dir($dir)) {
                 continue;
@@ -70,7 +70,6 @@ class VisaGeneratorService
             }
         }
 
-        // 2. Direct exact path checks
         $fallbacks = [
             resource_path('templates/VISA_APP.docx'),
             resource_path('templates/visa_app.docx'),
@@ -84,16 +83,20 @@ class VisaGeneratorService
         }
 
         Log::critical('[VISA] Template file VISA_APP.docx not found. Checked: ' . implode(', ', $directories));
-        throw new RuntimeException('Visa template not found. Please ensure VISA_APP.docx exists in resources/templates/.');
+        throw new RuntimeException('Visa template file not found on server (VISA_APP.docx).');
     }
 
     private function resolveVisaDocumentTypeId(): int
     {
         $docType = DocumentType::whereIn('code', [
-            'VISA_APP', 'VISA', 'VISA_APPLICATION', 'JAPAN_VISA', 'VISA_FORM'
+            'VISA_APP',
+            'VISA',
+            'VISA_APPLICATION',
+            'JAPAN_VISA',
+            'VISA_FORM'
         ])
-        ->orWhere('name', 'LIKE', '%Visa%')
-        ->first();
+            ->orWhere('name', 'LIKE', '%Visa%')
+            ->first();
 
         if ($docType) {
             return $docType->id;
@@ -155,21 +158,16 @@ class VisaGeneratorService
         return $map;
     }
 
-    /**
-     * Process Word XML directly: repairs split runs, normalizes font sizes,
-     * strips excess underscores to prevent wrapping, and injects payload values.
-     */
     private function processDocumentXml(string $xml, array $map): string
     {
-        // 1. Repair split XML tags inside macro delimiters like {{L_NAME}} or s{m}
+        // 1. Join split XML tags inside macro delimiters
         $xml = preg_replace_callback(
             '/(?<![A-Za-z0-9])(?:\{\{|\$\{|\{\s*\{|[s\$]\s*\{)(?:[^{}]+|<[^>]+>)*?(?:\}\}|\})/su',
-            fn ($m) => strip_tags($m[0]),
+            fn($m) => strip_tags($m[0]),
             $xml
         ) ?? $xml;
 
-        // 2. Fix Checkbox Font Size:
-        // If s{m} or s{f} has a tiny font size (e.g. 5pt/subscript), adjust run size to normal 10.5pt (w:val="21")
+        // 2. Fix Checkbox Font Size (normalize 5pt/subscript font to 10.5pt)
         $xml = preg_replace_callback(
             '/<w:r\b[^>]*>(?:(?!<\/w:r>).)*?(?:[s\$]\s*\{\s*[mf]\s*\}|\{\{\s*SEX_[MF]\s*\}\})(?:(?!<\/w:r>).)*?<\/w:r>/su',
             function ($m) {
@@ -182,91 +180,66 @@ class VisaGeneratorService
             $xml
         ) ?? $xml;
 
-        // 3. Place of Birth: collapse trailing underscores so CITY, PROVINCE, PHILIPPINES never overflow
+        // 3. Birthplace handling (collapse trailing underscores to avoid line wrapping)
         $city     = $map['CITY'] ?? $map['PBIRTHDATE'] ?? '';
         $province = $map['PROVINCE'] ?? $map['PPROVINCE'] ?? '';
         $country  = $map['COUNTRY'] ?? $map['PCOUNTRY'] ?? 'PHILIPPINES';
 
-        // Match template pattern: {{P_BIRTHDATE}} , ______ , Philippines
-        $xml = preg_replace(
+        $xml = preg_replace_callback(
             '/\{\{\s*P_BIRTHDATE\s*\}\}\s*,\s*_{2,}\s*,\s*Philippines/iu',
-            htmlspecialchars("{$city} , {$province} , {$country}", ENT_XML1 | ENT_QUOTES, 'UTF-8'),
+            fn() => htmlspecialchars("{$city} , {$province} , {$country}", ENT_XML1 | ENT_QUOTES, 'UTF-8'),
             $xml
         );
 
-        // Match separate {{CITY}} and {{PROVINCE}} with trailing underscores
-        $xml = preg_replace(
-            '/\{\{\s*(?:CITY|P_CITY)\s*\}\}\s*(?:_{2,})?/iu',
-            htmlspecialchars($city, ENT_XML1 | ENT_QUOTES, 'UTF-8'),
-            $xml
-        );
+        $xml = preg_replace_callback('/\{\{\s*(?:CITY|P_CITY)\s*\}\}\s*(?:_{2,})?/iu', fn() => htmlspecialchars($city, ENT_XML1 | ENT_QUOTES, 'UTF-8'), $xml);
+        $xml = preg_replace_callback('/\{\{\s*(?:PROVINCE|P_PROVINCE)\s*\}\}\s*(?:_{2,})?/iu', fn() => htmlspecialchars($province, ENT_XML1 | ENT_QUOTES, 'UTF-8'), $xml);
+        $xml = preg_replace_callback('/\{\{\s*(?:COUNTRY|P_COUNTRY)\s*\}\}/iu', fn() => htmlspecialchars($country, ENT_XML1 | ENT_QUOTES, 'UTF-8'), $xml);
 
-        $xml = preg_replace(
-            '/\{\{\s*(?:PROVINCE|P_PROVINCE)\s*\}\}\s*(?:_{2,})?/iu',
-            htmlspecialchars($province, ENT_XML1 | ENT_QUOTES, 'UTF-8'),
-            $xml
-        );
-
-        $xml = preg_replace(
-            '/\{\{\s*(?:COUNTRY|P_COUNTRY)\s*\}\}/iu',
-            htmlspecialchars($country, ENT_XML1 | ENT_QUOTES, 'UTF-8'),
-            $xml
-        );
-
-        // 4. Exact dictionary substitutions for all other fields
+        // 4. Safe substitutions using callbacks (prevents regex backreference injection)
         $replacements = [
-            // Surname
             '/\{\s*\{\s*L\s*_?\s*N\s*A\s*M\s*E\s*\}\s*\}|\{\{\s*L_NAME\s*\}\}|\$\{\s*L_NAME\s*\}|\{\{\s*SURNAME\s*\}\}/i'
-                => $map['LNAME'] ?? '',
+            => $map['LNAME'] ?? '',
 
-            // Given & Middle Names
             '/\{\s*\{\s*M\s*_?\s*N\s*A\s*M\s*E\s*\}\s*\}|\{\{\s*M_NAME\s*\}\}|\$\{\s*M_NAME\s*\}|\{\{\s*GIVEN_NAMES?\s*\}\}/i'
-                => $map['MNAME'] ?? '',
+            => $map['MNAME'] ?? '',
 
-            // Date of Birth
             '/\{\{\s*(?:BIRTHDATE|DOB|DATE_OF_BIRTH)\s*\}\}/i'
-                => $map['BIRTHDATE'] ?? '',
+            => $map['BIRTHDATE'] ?? '',
 
-            // Passport Number
             '/\{\s*\{\s*P\s*A\s*S\s*S\s*P\s*O\s*R\s*T\s*_?\s*N\s*U\s*M\s*B\s*E\s*R\s*\}\s*\}|\{\{\s*PASSPORT_NO(?:_?NUMBER)?\s*\}\}|\$\{\s*PASSPORT_NUMBER\s*\}/i'
-                => $map['PASSPORTNUMBER'] ?? '',
+            => $map['PASSPORTNUMBER'] ?? '',
 
-            // Passport Issuing Office & Authority
             '/\{\{\s*(?:PASSPORT_ISSUING_OFFICES?|PLACE_OF_ISSUE)\s*\}\}/i'
-                => $map['PASSPORTISSUINGOFFICES'] ?? '',
+            => $map['PASSPORTISSUINGOFFICES'] ?? '',
             '/\{\{\s*(?:ISSUING|ISSUING_AUTHORITY)\s*\}\}/i'
-                => $map['ISSUING'] ?? '',
+            => $map['ISSUING'] ?? '',
 
-            // Passport Issue and Expiry Dates
             '/\{\{\s*(?:DATE\s+ISSUE|DATE_ISSUE|PASSPORT_ISSUE_DATE)\s*\}\}/i'
-                => $map['DATEISSUE'] ?? '',
+            => $map['DATEISSUE'] ?? '',
             '/\{\{\s*(?:DATE\s+EXPIRY|DATE_EXPIRY|PASSPORT_EXPIRY_DATE)\s*\}\}/i'
-                => $map['DATEEXPIRY'] ?? '',
+            => $map['DATEEXPIRY'] ?? '',
 
-            // Nationality
             '/\{\{\s*(?:NATIONALITY|CITIZENSHIP)\s*\}\}/i'
-                => $map['NATIONALITY'] ?? '',
+            => $map['NATIONALITY'] ?? '',
 
-            // Sex Checkboxes: Male s { m }, Female s { f }
             '/(?:s|\$|\{\{)\s*\{\s*m\s*\}|\{\{\s*SEX_M\s*\}\}/i'
-                => $map['SEXM'] ?? '',
+            => $map['SEXM'] ?? '',
             '/(?:s|\$|\{\{)\s*\{\s*f\s*\}|\{\{\s*SEX_F\s*\}\}/i'
-                => $map['SEXF'] ?? '',
+            => $map['SEXF'] ?? '',
 
-            // Marital Status Checkboxes
             '/(?:\$|s|\{\{)\s*\{\s*ms_s\s*\}|\{\{\s*MS_SINGLE\s*\}\}/i'
-                => $map['MSSINGLE'] ?? '',
+            => $map['MSSINGLE'] ?? '',
             '/(?:\$|s|\{\{)\s*\{\s*ms_m\s*\}|\{\{\s*MS_MARRIED\s*\}\}/i'
-                => $map['MSMARRIED'] ?? '',
+            => $map['MSMARRIED'] ?? '',
             '/(?:\$|s|\{\{)\s*\{\s*ms_w\s*\}|\{\{\s*MS_WIDOWED\s*\}\}/i'
-                => $map['MSWIDOWED'] ?? '',
+            => $map['MSWIDOWED'] ?? '',
             '/(?:\$|s|\{\{)\s*\{\s*ms_d\s*\}|\{\{\s*MS_DIVORCED\s*\}\}/i'
-                => $map['MSDIVORCED'] ?? '',
+            => $map['MSDIVORCED'] ?? '',
         ];
 
         foreach ($replacements as $pattern => $val) {
             $escapedVal = htmlspecialchars((string) $val, ENT_XML1 | ENT_QUOTES, 'UTF-8');
-            $xml = preg_replace($pattern, $escapedVal, $xml) ?? $xml;
+            $xml = preg_replace_callback($pattern, fn() => $escapedVal, $xml) ?? $xml;
         }
 
         return $xml;
@@ -302,48 +275,44 @@ class VisaGeneratorService
     }
 
     /**
-     * Generate document from either Applicant, ApplicantInternship, or Applicant ID.
+     * Generate document from Applicant, ApplicantInternship, or ID.
      */
     public function generate(Applicant|ApplicantInternship|int $target, ?GenerateVisaDTO $dto = null): ApplicantDocument|InternshipDocument
     {
-        // 1. Resolve Applicant and Internship models
         if ($target instanceof Applicant) {
             $applicant = $target;
-            $internship = $applicant->internships()->latest()->first();
+            $internship = $applicant->internships()->latest('id')->first();
         } elseif ($target instanceof ApplicantInternship) {
             $internship = $target;
             $applicant = $internship->applicant ?? Applicant::find($internship->applicant_id);
         } else {
             $applicant = Applicant::findOrFail($target);
-            $internship = $applicant->internships()->latest()->first();
+            $internship = $applicant->internships()->latest('id')->first();
         }
 
         if (! $applicant) {
             throw new RuntimeException('Applicant not found for Visa generation.');
         }
 
-        // 2. Resolve payload
         $payload = $this->resolver->resolve($applicant, $dto);
-
-        // 3. Prepare Work File
         $templatePath = $this->resolveTemplatePath();
-        $workFile = tempnam(sys_get_temp_dir(), 'visa_') . '.docx';
+
+        $workFile = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'visa_' . uniqid('', true) . '.docx';
 
         if (! @copy($templatePath, $workFile)) {
-            throw new RuntimeException("Failed to copy template: {$workFile}");
+            throw new RuntimeException("Failed to initialize temporary template copy: {$workFile}");
         }
 
         try {
             $this->fillTemplate($workFile, $payload);
 
-            // ── FORMAT TITLE: LAST NAME + FIRST NAME ─────────────────
+            // Format Title: LASTNAME_FIRSTNAME_VISA.docx
             $lastName  = strtoupper(trim(preg_replace('/[^A-Za-z0-9]+/', '_', (string) ($applicant->last_name ?? ''))));
             $firstName = strtoupper(trim(preg_replace('/[^A-Za-z0-9]+/', '_', (string) ($applicant->first_name ?? ''))));
             $nameTitle = trim("{$lastName}_{$firstName}", '_') ?: ('APPLICANT_' . $applicant->id);
 
             $displayFileName = sprintf('%s_VISA.docx', $nameTitle);
 
-            // Storage path
             $storagePath = sprintf(
                 'internships/%s/%s_%s.docx',
                 now()->format('Y/m'),
@@ -352,9 +321,12 @@ class VisaGeneratorService
             );
 
             $fileContents = file_get_contents($workFile);
+            if ($fileContents === false) {
+                throw new RuntimeException('Failed to read generated Word document binary.');
+            }
+
             Storage::disk($this->disk())->put($storagePath, $fileContents);
 
-            // 4. Create document record
             $applicantDoc = $this->syncToApplicantDocument($applicant->id, $storagePath, $displayFileName, $dto?->generatedBy);
 
             if ($internship && $internship->exists && ! empty($internship->id)) {
@@ -369,7 +341,7 @@ class VisaGeneratorService
                 ]);
 
                 $internDoc->file_contents = $fileContents;
-                $internDoc->file_name = $displayFileName;
+                $internDoc->file_name     = $displayFileName;
                 return $internDoc;
             }
 
@@ -381,7 +353,7 @@ class VisaGeneratorService
             ]);
 
             $doc->file_contents = $fileContents;
-            $doc->file_name = $displayFileName;
+            $doc->file_name     = $displayFileName;
             return $doc;
         } catch (Throwable $e) {
             Log::error('[VISA] Generation failed: ' . $e->getMessage(), [

@@ -11,9 +11,12 @@ use App\Http\Requests\v1\Visa\GenerateVisaRequest;
 use App\Models\Applicant;
 use App\Models\ApplicantInternship;
 use Illuminate\Http\JsonResponse;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
 use Symfony\Component\HttpFoundation\BinaryFileResponse;
+use Symfony\Component\HttpFoundation\Response;
 use RuntimeException;
+use Throwable;
 use ZipArchive;
 
 class VisaApplicationController extends Controller
@@ -27,10 +30,11 @@ class VisaApplicationController extends Controller
      * Generate directly via Applicant ID
      * Endpoint: GET|POST /api/v1/applicants/{applicant}/visa-word
      */
-    public function generateByApplicant(GenerateVisaRequest $request, int $applicant): BinaryFileResponse|JsonResponse
-    {
-        // 1. Verify Applicant exists
+    public function generateByApplicant(GenerateVisaRequest $request, int $applicant): Response|JsonResponse
+{
+    try {
         $applicantModel = Applicant::find($applicant);
+
         if (! $applicantModel) {
             return response()->json([
                 'success' => false,
@@ -38,205 +42,234 @@ class VisaApplicationController extends Controller
             ], 404);
         }
 
-        // 2. Fetch latest internship with relations
-        $internshipModel = ApplicantInternship::with([
-            'applicant.passportIssuingOffice',
-            'receivingCompany',
-            'acceptingCompany',
-            'dispatchingCompany',
-        ])
-            ->where('applicant_id', $applicant)
-            ->latest('id')
-            ->first();
-
-        // 3. Fallback: If no internship exists, create a virtual instance or return informative error
-        if (! $internshipModel) {
-            // If the applicant exists but has no internship assigned yet
-            $internshipModel = new ApplicantInternship(['applicant_id' => $applicant]);
-            $internshipModel->setRelation('applicant', $applicantModel);
-        }
-
         $dto = VisaMapper::fromGenerateVisaRequest($request);
-        $document = $this->action->execute($internshipModel, $dto);
 
-        return $this->downloadDocument($document->file_path);
+        // Pass the Applicant directly — the service will handle it
+        $document = $this->action->execute($applicantModel, $dto);
+
+        $last  = trim(preg_replace('/[^A-Za-z0-9]+/', '_', strtoupper($applicantModel->last_name ?? '')), '_');
+        $first = trim(preg_replace('/[^A-Za-z0-9]+/', '_', strtoupper($applicantModel->first_name ?? '')), '_');
+        $fileName = trim("{$last}_{$first}", '_') ?: "APPLICANT_{$applicantModel->id}";
+        $downloadName = "{$fileName}_VISA.docx";
+
+        return $this->downloadDocument($document->file_path, $downloadName);
+    } catch (Throwable $e) {
+        Log::error('[VISA CONTROLLER] generateByApplicant failed: ' . $e->getMessage(), [
+            'applicant_id' => $applicant,
+            'trace'        => $e->getTraceAsString(),
+        ]);
+
+        return response()->json([
+            'success' => false,
+            'message' => 'Failed to generate visa application: ' . $e->getMessage(),
+        ], 500);
     }
+}
 
     /**
      * Generate via Internship ID (or fallback to Applicant ID)
      * Endpoint: GET|POST /api/v1/internships/{internship}/visa
      */
-    public function generate(GenerateVisaRequest $request, int $internship): BinaryFileResponse|JsonResponse
+    public function generate(GenerateVisaRequest $request, int $internship): Response|JsonResponse
     {
-        $internshipModel = ApplicantInternship::with([
-            'applicant.passportIssuingOffice',
-            'receivingCompany',
-            'acceptingCompany',
-            'dispatchingCompany',
-        ])
-            ->where(function ($query) use ($internship) {
-                $query->where('id', $internship)
-                      ->orWhere('applicant_id', $internship);
-            })
-            ->latest('id')
-            ->first();
+        try {
+            $internshipModel = ApplicantInternship::with([
+                'applicant.passportIssuingOffice',
+                'receivingCompany',
+                'acceptingCompany',
+                'dispatchingCompany',
+            ])
+                ->where(function ($query) use ($internship) {
+                    $query->where('id', $internship)
+                        ->orWhere('applicant_id', $internship);
+                })
+                ->latest('id')
+                ->first();
 
-        if (! $internshipModel) {
+            if (! $internshipModel) {
+                return response()->json([
+                    'success' => false,
+                    'message' => "Internship or Applicant with ID [{$internship}] not found.",
+                ], 404);
+            }
+
+            $dto = VisaMapper::fromGenerateVisaRequest($request);
+            $document = $this->action->execute($internshipModel, $dto);
+
+            $applicant = $internshipModel->applicant;
+            $last = trim(preg_replace('/[^A-Za-z0-9]+/', '_', strtoupper($applicant?->last_name ?? '')), '_');
+            $first = trim(preg_replace('/[^A-Za-z0-9]+/', '_', strtoupper($applicant?->first_name ?? '')), '_');
+            $fileName = trim("{$last}_{$first}", '_') ?: "APPLICANT_" . ($applicant?->id ?? 'DOC');
+            $downloadName = "{$fileName}_VISA.docx";
+
+            return $this->downloadDocument($document->file_path, $downloadName);
+        } catch (Throwable $e) {
+            Log::error('[VISA CONTROLLER] generate failed: ' . $e->getMessage(), [
+                'internship_id' => $internship,
+                'trace'         => $e->getTraceAsString(),
+            ]);
+
             return response()->json([
                 'success' => false,
-                'message' => "Internship or Applicant with ID [{$internship}] not found.",
-            ], 404);
+                'message' => 'Failed to generate visa application: ' . $e->getMessage(),
+            ], 500);
         }
-
-        $dto = VisaMapper::fromGenerateVisaRequest($request);
-        $document = $this->action->execute($internshipModel, $dto);
-
-        return $this->downloadDocument($document->file_path);
     }
 
     /**
-     * Bulk Generate Visa Applications
+     * Bulk Generate Visa Applications (DoS Protected & S3/Local Safe)
      * Endpoint: POST /api/v1/visa-applications/bulk-generate
      */
-    public function bulkGenerate(BulkGenerateVisaRequest $request): BinaryFileResponse|JsonResponse
-{
-    $applicantIds = $request->validated('applicant_ids', []);
-    $internshipIds = $request->validated('internship_ids', []);
+    public function bulkGenerate(BulkGenerateVisaRequest $request): Response|JsonResponse
+    {
+        try {
+            $applicantIds = $request->validated('applicant_ids', []);
+            $internshipIds = $request->validated('internship_ids', []);
 
-    if ($applicantIds === [] && $internshipIds === []) {
-        return response()->json([
-            'success' => false,
-            'message' => 'Select at least one applicant.',
-        ], 422);
-    }
+            if ($applicantIds === [] && $internshipIds === []) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Select at least one applicant.',
+                ], 422);
+            }
 
-    if ($applicantIds === []) {
-        $applicantIds = ApplicantInternship::whereIn('id', $internshipIds)
-            ->pluck('applicant_id')
-            ->all();
-    }
+            if ($applicantIds === []) {
+                $applicantIds = ApplicantInternship::whereIn('id', $internshipIds)
+                    ->pluck('applicant_id')
+                    ->all();
+            }
 
-    $applicants = Applicant::with('passportIssuingOffice')
-        ->whereIn('id', array_unique($applicantIds))
-        ->get();
+            $uniqueIds = array_values(array_unique(array_filter($applicantIds)));
 
-    if ($applicants->isEmpty()) {
-        return response()->json([
-            'success' => false,
-            'message' => 'No selected applicants were found.',
-        ], 422);
-    }
+            if (count($uniqueIds) > 100) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Bulk download limit is 100 applicants at a time.',
+                ], 422);
+            }
 
-    $dto = VisaMapper::fromBulkGenerateVisaRequest($request);
+            $applicants = Applicant::with('passportIssuingOffice')
+                ->whereIn('id', $uniqueIds)
+                ->get();
 
-    $default = config('filesystems.default', 'public');
-    $disk = $default === 'local' ? 'public' : $default;
+            if ($applicants->isEmpty()) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'No selected applicants were found.',
+                ], 422);
+            }
 
-    $files = [];
-    $usedNames = [];
+            $dto = VisaMapper::fromBulkGenerateVisaRequest($request);
 
-    foreach ($applicants as $applicant) {
-        $internship = ApplicantInternship::with([
-            'applicant.passportIssuingOffice',
-            'receivingCompany',
-            'acceptingCompany',
-            'dispatchingCompany',
-        ])
-            ->where('applicant_id', $applicant->id)
-            ->latest('id')
-            ->first();
+            $default = config('filesystems.default', 'public');
+            $disk = $default === 'local' ? 'public' : $default;
 
-        // Match the existing generateByApplicant() fallback.
-        if (! $internship) {
-            $internship = new ApplicantInternship([
-                'applicant_id' => $applicant->id,
-            ]);
-            $internship->setRelation('applicant', $applicant);
-        }
+            $files = [];
+            $usedNames = [];
 
-        $document = $this->action->execute($internship, $dto);
-        $path = Storage::disk($disk)->path($document->file_path);
+            foreach ($applicants as $applicant) {
+                $internship = ApplicantInternship::with([
+                    'applicant.passportIssuingOffice',
+                    'receivingCompany',
+                    'acceptingCompany',
+                    'dispatchingCompany',
+                ])
+                    ->where('applicant_id', $applicant->id)
+                    ->latest('id')
+                    ->first();
 
-        if (! is_file($path)) {
-            throw new RuntimeException("Generated visa file not found: {$document->file_path}");
-        }
+                if (! $internship) {
+                    $internship = new ApplicantInternship(['applicant_id' => $applicant->id]);
+                    $internship->setRelation('applicant', $applicant);
+                }
 
-        $last = trim(preg_replace('/[^A-Za-z0-9]+/', '_', strtoupper($applicant->last_name ?? '')), '_');
-        $first = trim(preg_replace('/[^A-Za-z0-9]+/', '_', strtoupper($applicant->first_name ?? '')), '_');
+                $document = $this->action->execute($internship, $dto);
 
-        $baseName = trim("{$last}_{$first}", '_') ?: "APPLICANT_{$applicant->id}";
-        $name = "{$baseName}_VISA.docx";
+                $last = trim(preg_replace('/[^A-Za-z0-9]+/', '_', strtoupper($applicant->last_name ?? '')), '_');
+                $first = trim(preg_replace('/[^A-Za-z0-9]+/', '_', strtoupper($applicant->first_name ?? '')), '_');
+                $baseName = trim("{$last}_{$first}", '_') ?: "APPLICANT_{$applicant->id}";
+                $name = "{$baseName}_VISA.docx";
 
-        // Prevent two applicants with the same name overwriting each other in the ZIP.
-        if (isset($usedNames[$name])) {
-            $name = "{$baseName}_{$applicant->id}_VISA.docx";
-        }
-        $usedNames[$name] = true;
+                if (isset($usedNames[$name])) {
+                    $name = "{$baseName}_{$applicant->id}_VISA.docx";
+                }
+                $usedNames[$name] = true;
 
-        $files[] = ['path' => $path, 'name' => $name];
-    }
+                $files[] = [
+                    'storage_path' => $document->file_path,
+                    'file_name'    => $name,
+                ];
+            }
 
-    if (count($files) === 1) {
-        return response()->download($files[0]['path'], $files[0]['name'], [
-            'Content-Type' => 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-            'Access-Control-Expose-Headers' => 'Content-Disposition',
-        ]);
-    }
+            // Single applicant download
+            if (count($files) === 1) {
+                return $this->downloadDocument($files[0]['storage_path'], $files[0]['file_name']);
+            }
 
-    $zipPath = tempnam(sys_get_temp_dir(), 'visa_batch_');
+            // Bulk ZIP packaging
+            $zipPath = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'visa_batch_' . uniqid('', true) . '.zip';
+            $zip = new ZipArchive();
 
-    if ($zipPath === false) {
-        throw new RuntimeException('Could not create a temporary ZIP file.');
-    }
+            if ($zip->open($zipPath, ZipArchive::CREATE | ZipArchive::OVERWRITE) !== true) {
+                throw new RuntimeException('Could not create temporary visa ZIP archive.');
+            }
 
-    $zip = new ZipArchive();
+            foreach ($files as $file) {
+                $contents = Storage::disk($disk)->get($file['storage_path']);
+                if ($contents !== null) {
+                    $zip->addFromString($file['file_name'], $contents);
+                }
+            }
 
-    if ($zip->open($zipPath, ZipArchive::CREATE | ZipArchive::OVERWRITE) !== true) {
-        @unlink($zipPath);
-        throw new RuntimeException('Could not open the visa ZIP file.');
-    }
-
-    foreach ($files as $file) {
-        if (! $zip->addFile($file['path'], $file['name'])) {
             $zip->close();
-            @unlink($zipPath);
-            throw new RuntimeException("Could not add {$file['name']} to the ZIP file.");
+
+            return response()->download(
+                $zipPath,
+                'JAPAN_VISA_FORMS_' . now()->format('Ymd_His') . '.zip',
+                [
+                    'Content-Type'                  => 'application/zip',
+                    'Access-Control-Expose-Headers' => 'Content-Disposition',
+                ]
+            )->deleteFileAfterSend(true);
+        } catch (Throwable $e) {
+            Log::error('[VISA CONTROLLER] bulkGenerate failed: ' . $e->getMessage(), [
+                'trace' => $e->getTraceAsString(),
+            ]);
+
+            return response()->json([
+                'success' => false,
+                'message' => 'Bulk visa generation failed: ' . $e->getMessage(),
+            ], 500);
         }
     }
-
-    if (! $zip->close()) {
-        @unlink($zipPath);
-        throw new RuntimeException('Could not finish the visa ZIP file.');
-    }
-
-    return response()->download(
-        $zipPath,
-        'JAPAN_VISA_FORMS_' . now()->format('Ymd_His') . '.zip',
-        [
-            'Content-Type' => 'application/zip',
-            'Access-Control-Expose-Headers' => 'Content-Disposition',
-        ],
-    )->deleteFileAfterSend(true);
-}
 
     /**
-     * Stream the generated .docx file for download
+     * Stream or download the generated .docx file safely across Local, S3, or R2.
      */
-    private function downloadDocument(string $filePath): BinaryFileResponse
+    private function downloadDocument(string $filePath, ?string $downloadName = null): Response
     {
         $default = config('filesystems.default', 'public');
         $disk    = $default === 'local' ? 'public' : $default;
+        $name    = $downloadName ?: basename($filePath);
 
-        $absolutePath = Storage::disk($disk)->path($filePath);
+        if (Storage::disk($disk)->exists($filePath)) {
+            $contents = Storage::disk($disk)->get($filePath);
 
-        if (! file_exists($absolutePath)) {
-            // Fallback for direct storage/app path
-            $absolutePath = storage_path('app/public/' . $filePath);
+            return response($contents, 200, [
+                'Content-Type'                  => 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+                'Content-Disposition'           => 'attachment; filename="' . $name . '"',
+                'Access-Control-Expose-Headers' => 'Content-Disposition',
+            ]);
         }
 
-        return response()->download($absolutePath, basename($filePath), [
-            'Content-Type'                  => 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-            'Access-Control-Expose-Headers' => 'Content-Disposition',
-        ]);
+        $localPath = storage_path('app/public/' . $filePath);
+        if (file_exists($localPath)) {
+            return response()->download($localPath, $name, [
+                'Content-Type'                  => 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+                'Access-Control-Expose-Headers' => 'Content-Disposition',
+            ]);
+        }
+
+        throw new RuntimeException("Generated visa document was not found at path: [{$filePath}]");
     }
 }

@@ -90,7 +90,7 @@ class VisaResolverService
     }
 
     /**
-     * Resolve applicant variables from either Applicant, ApplicantInternship, or Applicant ID.
+     * Resolve applicant variables from Applicant, ApplicantInternship, or ID.
      */
     public function resolve(Applicant|ApplicantInternship|int $target, ?GenerateVisaDTO $dto = null): array
     {
@@ -106,25 +106,19 @@ class VisaResolverService
             return [];
         }
 
-        // ── 1. NAMES ────────────────────────────────────────────────────────
+        // 1. Names
         $lastName   = Str::upper($this->pick($applicant, ['last_name', 'surname', 'lastname', 'family_name']) ?? '');
         $firstName  = Str::upper($this->pick($applicant, ['first_name', 'firstname', 'given_name', 'given_names']) ?? '');
         $middleName = Str::upper($this->pick($applicant, ['middle_name', 'middlename']) ?? '');
         $givenNames = trim("{$firstName} {$middleName}");
 
-        // ── 2. DATE OF BIRTH ────────────────────────────────────────────────
+        // 2. Date of birth
         $rawBirthDate = $this->pick($applicant, [
-            'date_of_birth',
-            'birth_date',
-            'birthdate',
-            'dob',
-            'bdate',
-            'birthday',
-            'birth_day',
+            'date_of_birth', 'birth_date', 'birthdate', 'dob', 'bdate', 'birthday', 'birth_day',
         ]);
         $birthDate = $this->formatDate($rawBirthDate);
 
-        // ── 3. PLACE OF BIRTH (CITY, PROVINCE, COUNTRY) ─────────────────────
+        // 3. Place of birth (City, Province, Country)
         $rawBirthPlace = trim($this->pick($applicant, ['place_of_birth', 'birth_place', 'birthplace', 'pob']) ?? '');
 
         $city = '';
@@ -148,7 +142,7 @@ class VisaResolverService
             $province = Str::upper($this->pick($applicant, ['province', 'address_province', 'state']) ?? '');
         }
 
-        // ── 4. GENDER (SEX) CHECKBOXES ──────────────────────────────────────
+        // 4. Gender (Sex) Checkboxes
         $rawGender = strtolower(trim($this->pick($applicant, ['gender', 'sex']) ?? ''));
         $isMale    = in_array($rawGender, ['male', 'm', '1', 'true', 'man'], true);
         $isFemale  = in_array($rawGender, ['female', 'f', '2', 'false', 'woman'], true);
@@ -156,7 +150,7 @@ class VisaResolverService
         $checkMale   = $isMale ? '☒' : '☐';
         $checkFemale = $isFemale ? '☒' : '☐';
 
-        // ── 5. CIVIL / MARITAL STATUS CHECKBOXES ─────────────────────────────
+        // 5. Civil / Marital Status Checkboxes
         $rawStatus  = strtolower(trim($this->pick($applicant, ['civil_status', 'marital_status']) ?? 'single'));
         $isSingle   = Str::contains($rawStatus, ['single', 'unmarried']);
         $isMarried  = Str::contains($rawStatus, ['married']);
@@ -168,10 +162,10 @@ class VisaResolverService
         $msWidowed  = $isWidowed ? '☒' : '☐';
         $msDivorced = $isDivorced ? '☒' : '☐';
 
-        // ── 6. NATIONALITY ──────────────────────────────────────────────────
+        // 6. Nationality
         $nationality = Str::upper($this->pick($applicant, ['nationality', 'citizenship']) ?? 'FILIPINO');
 
-        // ── 7. PASSPORT DETAILS ─────────────────────────────────────────────
+        // 7. Passport Details
         $passport = $applicant->passport
             ?? $applicant->passportInformation
             ?? $applicant->passport_information

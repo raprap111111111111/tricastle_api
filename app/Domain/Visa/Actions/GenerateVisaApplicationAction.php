@@ -4,6 +4,7 @@ namespace App\Domain\Visa\Actions;
 
 use App\Domain\Visa\DTOs\GenerateVisaDTO;
 use App\Domain\Visa\Services\VisaGeneratorService;
+use App\Models\Applicant;
 use App\Models\ApplicantDocument;
 use App\Models\ApplicantInternship;
 use App\Models\InternshipDocument;
@@ -18,9 +19,9 @@ class GenerateVisaApplicationAction
      * Execute the Japan Visa Application generation
      */
     public function execute(
-        ApplicantInternship $internship,
-        GenerateVisaDTO $dto
+        Applicant|ApplicantInternship|int $target,
+        ?GenerateVisaDTO $dto = null
     ): InternshipDocument|ApplicantDocument {
-        return $this->generator->generate($internship, $dto);
+        return $this->generator->generate($target, $dto);
     }
 }
