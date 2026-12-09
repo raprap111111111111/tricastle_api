@@ -85,7 +85,7 @@ class VisaResolverService
 
             return Carbon::parse($str)->format('d/m/Y');
         } catch (\Throwable) {
-            return '';
+            return (string) $value;
         }
     }
 
@@ -143,9 +143,14 @@ class VisaResolverService
         }
 
         // 4. Gender (Sex) Checkboxes
-        $rawGender = strtolower(trim($this->pick($applicant, ['gender', 'sex']) ?? ''));
-        $isMale    = in_array($rawGender, ['male', 'm', '1', 'true', 'man'], true);
-        $isFemale  = in_array($rawGender, ['female', 'f', '2', 'false', 'woman'], true);
+        $rawGender = strtolower(trim(
+            $dto?->gender
+            ?? $this->pick($applicant, ['gender', 'sex'])
+            ?? ''
+        ));
+        
+        $isFemale = Str::startsWith($rawGender, 'f') || in_array($rawGender, ['female', 'f', '2', 'woman'], true);
+        $isMale   = ! $isFemale && (Str::startsWith($rawGender, 'm') || in_array($rawGender, ['male', 'm', '1', 'man'], true));
 
         $checkMale   = $isMale ? '☒' : '☐';
         $checkFemale = $isFemale ? '☒' : '☐';
@@ -178,14 +183,21 @@ class VisaResolverService
             ?? ''
         );
 
+        $officeModel = $applicant->passportIssuingOffice ?? $applicant->passportOffice ?? null;
+        $officeName  = $officeModel ? ($officeModel->name ?? $officeModel->office_name ?? '') : '';
+
         $placeOfIssue = Str::upper(
-            $this->pick($passport, ['place_of_issue', 'issuing_office', 'issue_place', 'office'])
+            $dto?->place_of_issue
+            ?? $this->pick($passport, ['place_of_issue', 'issuing_office', 'issue_place', 'office'])
+            ?? (! empty($officeName) ? $officeName : null)
             ?? $this->pick($applicant, ['passport_issue_place', 'passport_place_of_issue', 'passport_issuing_office'])
             ?? 'DFA BACOLOD'
         );
 
+        // Issuing authority (Default to 'DFA')
         $issuingAuthority = Str::upper(
-            $this->pick($passport, ['issuing_authority', 'authority', 'issued_by'])
+            $dto?->issuing_authority
+            ?? $this->pick($passport, ['issuing_authority', 'authority', 'issued_by'])
             ?? $this->pick($applicant, ['passport_issuing_authority', 'issuing_authority'])
             ?? 'DFA'
         );
@@ -195,14 +207,44 @@ class VisaResolverService
         $dateIssue = $this->formatDate($rawIssueDate);
 
         $rawExpiryDate = $this->pick($passport, ['date_of_expiry', 'expiry_date', 'expiration_date', 'date_expired', 'expires_at', 'valid_until'])
-            ?? $this->pick($applicant, ['passport_expiry_date', 'passport_date_of_expiry', 'passport_expiration_date']);
+            ?? $this->pick($applicant, ['passport_expiry_date', 'passport_date_of_expiry', 'passport_expiration_date', 'passport_expiry']);
         $dateExpiry = $this->formatDate($rawExpiryDate);
+
+        // 8. Port of Entry into Japan (Default: Narita)
+        $rawPort = $dto?->port_of_entry
+            ?? $dto?->portOfEntry
+            ?? (is_array($dto?->customFields ?? null) ? ($dto->customFields['port_of_entry'] ?? null) : null)
+            ?? 'Narita';
+        $portOfEntry = trim((string) $rawPort);
+        if ($portOfEntry === '') {
+            $portOfEntry = 'Narita';
+        }
+
+        // 9. Date of arrival in Japan (Nullable)
+        $rawArrival = $dto?->arrival_date
+            ?? $dto?->arrivalDate
+            ?? (is_array($dto?->customFields ?? null) ? ($dto->customFields['arrival_date'] ?? null) : null)
+            ?? '';
+        $dateArrival = ! empty($rawArrival) ? $this->formatDate($rawArrival) : '';
+
+        // 10. Residential Address
+        $rawAddress = $dto?->hotel_address
+            ?? $this->pick($applicant, ['current_address', 'permanent_address', 'address'])
+            ?? '';
+        $address = Str::upper(trim((string) $rawAddress));
+
+        // 11. Contact Number (Mobile / Tel)
+        $rawContact = $dto?->hotel_tel
+            ?? $this->pick($applicant, ['mobile', 'phone', 'contact_number', 'emergency_contact_phone'])
+            ?? '';
+        $contactNumber = trim((string) $rawContact);
 
         return [
             // Names
             'L_NAME'                   => $lastName,
             'L _ N A M E'              => $lastName,
             'M_NAME'                   => $givenNames,
+            'M _ NAME'                 => $givenNames,
             'GIVEN_NAME'               => $givenNames,
 
             // Date of birth
@@ -248,6 +290,20 @@ class VisaResolverService
             'DATE ISSUE'               => $dateIssue,
             'DATE_EXPIRY'              => $dateExpiry,
             'DATE EXPIRY'              => $dateExpiry,
+
+            // Japan Arrival & Port
+            'PORT'                     => $portOfEntry,
+            'PORT_OF_ENTRY'            => $portOfEntry,
+            'DATE_ARRIVAL'             => $dateArrival,
+            'ARRIVAL_DATE'             => $dateArrival,
+
+            // Residential Address & Contact
+            'ADDRESS'                  => $address,
+            'CURRENT_ADDRESS'          => $address,
+            'CONTACT_N'                => $contactNumber,
+            'CONTACT_NO'               => $contactNumber,
+            'MOBILE_NO'                => $contactNumber,
+            'PHONE'                    => $contactNumber,
         ];
     }
 }

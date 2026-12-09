@@ -14,11 +14,15 @@ class GenerateVisaRequest extends FormRequest
     public function rules(): array
     {
         return [
+            'port_of_entry'        => ['nullable', 'string', 'max:100'],
+            'arrival_date'         => ['nullable', 'string', 'max:50'],
+            'gender'               => ['nullable', 'string', 'max:20'],
+            'address'              => ['nullable', 'string', 'max:255'],
+            'contact_number'       => ['nullable', 'string', 'max:50'],
+
             'coe_number'           => ['nullable', 'string', 'max:50'],
             'purpose_of_visit'     => ['nullable', 'string', 'max:150'],
             'length_of_stay'       => ['nullable', 'string', 'max:50'],
-            'arrival_date'         => ['nullable', 'string', 'max:50'],
-            'port_of_entry'        => ['nullable', 'string', 'max:100'],
             'airline_name'         => ['nullable', 'string', 'max:100'],
             'hotel_name'           => ['nullable', 'string', 'max:150'],
             'hotel_tel'            => ['nullable', 'string', 'max:50'],

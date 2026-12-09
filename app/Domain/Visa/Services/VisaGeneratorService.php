@@ -89,11 +89,7 @@ class VisaGeneratorService
     private function resolveVisaDocumentTypeId(): int
     {
         $docType = DocumentType::whereIn('code', [
-            'VISA_APP',
-            'VISA',
-            'VISA_APPLICATION',
-            'JAPAN_VISA',
-            'VISA_FORM'
+            'VISA_APP', 'VISA', 'VISA_APPLICATION', 'JAPAN_VISA', 'VISA_FORM'
         ])
             ->orWhere('name', 'LIKE', '%Visa%')
             ->first();
@@ -147,6 +143,15 @@ class VisaGeneratorService
             'PASSPORTISSUINGOFFICE' => 'PASSPORTISSUINGOFFICES',
             'DATEISSUE'             => 'DATEISSUE',
             'DATEEXPIRY'            => 'DATEEXPIRY',
+            'ISSUINGAUTHORITY'      => 'ISSUING',
+            'PORTENTRY'             => 'PORT',
+            'PORTOFENTRY'           => 'PORT',
+            'ARRIVALDATE'           => 'DATEARRIVAL',
+            'DATEOFARRIVAL'         => 'DATEARRIVAL',
+            'CONTACTNO'             => 'CONTACTN',
+            'CONTACTNUMBER'         => 'CONTACTN',
+            'MOBILENO'              => 'CONTACTN',
+            'CURRENTADDRESS'        => 'ADDRESS',
         ];
 
         foreach ($aliases as $alias => $target) {
@@ -160,16 +165,21 @@ class VisaGeneratorService
 
     private function processDocumentXml(string $xml, array $map): string
     {
-        // 1. Join split XML tags inside macro delimiters
-        $xml = preg_replace_callback(
-            '/(?<![A-Za-z0-9])(?:\{\{|\$\{|\{\s*\{|[s\$]\s*\{)(?:[^{}]+|<[^>]+>)*?(?:\}\}|\})/su',
-            fn($m) => strip_tags($m[0]),
-            $xml
-        ) ?? $xml;
+        // 1. Merge XML runs that split macro placeholders (e.g. {{ ... }} or ${ ... })
+        // This removes the <w:t> boundaries inserted by Word between placeholder characters.
+        for ($i = 0; $i < 3; $i++) {
+            $xml = preg_replace_callback(
+                '/(?:\{|\$)(?:[^{}]|<\/?w:[^>]+>)+?\}/su',
+                function ($m) {
+                    return preg_replace('/<\/w:t\s*>.*?<w:t(?:\s+[^>]*)?>/su', '', $m[0]);
+                },
+                $xml
+            ) ?? $xml;
+        }
 
-        // 2. Fix Checkbox Font Size (normalize 5pt/subscript font to 10.5pt)
+        // 2. Fix Checkbox Font Size (normalize tiny subscript font to standard 10.5pt)
         $xml = preg_replace_callback(
-            '/<w:r\b[^>]*>(?:(?!<\/w:r>).)*?(?:[s\$]\s*\{\s*[mf]\s*\}|\{\{\s*SEX_[MF]\s*\}\})(?:(?!<\/w:r>).)*?<\/w:r>/su',
+            '/<w:r\b[^>]*>(?:(?!<\/w:r>).)*?(?:\$?\s*\{\s*[mf]\s*\}|\{\{\s*SEX_[MF]\s*\}\}|\$?\s*\{\s*ms_[smwd]\s*\})(?:(?!<\/w:r>).)*?<\/w:r>/su',
             function ($m) {
                 $run = $m[0];
                 $run = preg_replace('/<w:vertAlign\s+w:val="(?:subscript|superscript)"\s*\/>/i', '', $run);
@@ -180,7 +190,7 @@ class VisaGeneratorService
             $xml
         ) ?? $xml;
 
-        // 3. Birthplace handling (collapse trailing underscores to avoid line wrapping)
+        // 3. Birthplace handling
         $city     = $map['CITY'] ?? $map['PBIRTHDATE'] ?? '';
         $province = $map['PROVINCE'] ?? $map['PPROVINCE'] ?? '';
         $country  = $map['COUNTRY'] ?? $map['PCOUNTRY'] ?? 'PHILIPPINES';
@@ -189,52 +199,79 @@ class VisaGeneratorService
             '/\{\{\s*P_BIRTHDATE\s*\}\}\s*,\s*_{2,}\s*,\s*Philippines/iu',
             fn() => htmlspecialchars("{$city} , {$province} , {$country}", ENT_XML1 | ENT_QUOTES, 'UTF-8'),
             $xml
-        );
+        ) ?? $xml;
 
-        $xml = preg_replace_callback('/\{\{\s*(?:CITY|P_CITY)\s*\}\}\s*(?:_{2,})?/iu', fn() => htmlspecialchars($city, ENT_XML1 | ENT_QUOTES, 'UTF-8'), $xml);
-        $xml = preg_replace_callback('/\{\{\s*(?:PROVINCE|P_PROVINCE)\s*\}\}\s*(?:_{2,})?/iu', fn() => htmlspecialchars($province, ENT_XML1 | ENT_QUOTES, 'UTF-8'), $xml);
-        $xml = preg_replace_callback('/\{\{\s*(?:COUNTRY|P_COUNTRY)\s*\}\}/iu', fn() => htmlspecialchars($country, ENT_XML1 | ENT_QUOTES, 'UTF-8'), $xml);
+        $xml = preg_replace_callback('/\{\{\s*(?:CITY|P_CITY)\s*\}\}\s*(?:_{2,})?/iu', fn() => htmlspecialchars($city, ENT_XML1 | ENT_QUOTES, 'UTF-8'), $xml) ?? $xml;
+        $xml = preg_replace_callback('/\{\{\s*(?:PROVINCE|P_PROVINCE)\s*\}\}\s*(?:_{2,})?/iu', fn() => htmlspecialchars($province, ENT_XML1 | ENT_QUOTES, 'UTF-8'), $xml) ?? $xml;
+        $xml = preg_replace_callback('/\{\{\s*(?:COUNTRY|P_COUNTRY)\s*\}?\}/iu', fn() => htmlspecialchars($country, ENT_XML1 | ENT_QUOTES, 'UTF-8'), $xml) ?? $xml;
 
         // 4. Safe substitutions using callbacks (prevents regex backreference injection)
         $replacements = [
-            '/\{\s*\{\s*L\s*_?\s*N\s*A\s*M\s*E\s*\}\s*\}|\{\{\s*L_NAME\s*\}\}|\$\{\s*L_NAME\s*\}|\{\{\s*SURNAME\s*\}\}/i'
-            => $map['LNAME'] ?? '',
+            // Surname
+            '/\{\{\s*L\s*_?\s*N\s*A\s*M\s*E\s*\}\}|\$\{\s*L_NAME\s*\}|\{\{\s*SURNAME\s*\}\}/i'
+                => $map['LNAME'] ?? '',
 
-            '/\{\s*\{\s*M\s*_?\s*N\s*A\s*M\s*E\s*\}\s*\}|\{\{\s*M_NAME\s*\}\}|\$\{\s*M_NAME\s*\}|\{\{\s*GIVEN_NAMES?\s*\}\}/i'
-            => $map['MNAME'] ?? '',
+            // Given / Middle Name
+            '/\{\{\s*M\s*_?\s*N\s*A\s*M\s*E\s*\}\}|\$\{\s*M_NAME\s*\}|\{\{\s*GIVEN_NAMES?\s*\}\}/i'
+                => $map['MNAME'] ?? '',
 
-            '/\{\{\s*(?:BIRTHDATE|DOB|DATE_OF_BIRTH)\s*\}\}/i'
-            => $map['BIRTHDATE'] ?? '',
+            // Date of birth (handles both {{BIRTHDATE} and {{BIRTHDATE}})
+            '/\{\{\s*(?:BIRTHDATE|DOB|DATE_OF_BIRTH)\s*\}?\}/i'
+                => $map['BIRTHDATE'] ?? '',
 
-            '/\{\s*\{\s*P\s*A\s*S\s*S\s*P\s*O\s*R\s*T\s*_?\s*N\s*U\s*M\s*B\s*E\s*R\s*\}\s*\}|\{\{\s*PASSPORT_NO(?:_?NUMBER)?\s*\}\}|\$\{\s*PASSPORT_NUMBER\s*\}/i'
-            => $map['PASSPORTNUMBER'] ?? '',
+            // Passport Number
+            '/\{\{\s*PASSPORT\s*_?\s*NO(?:_?NUMBER)?\s*\}?\}|\$\{\s*PASSPORT_NUMBER\s*\}|\{\{\s*PASSPORT\s+NUMBER\s*\}?\}|\{\s*\{\s*P\s*A\s*S\s*S\s*P\s*O\s*R\s*T\s*_?\s*N\s*U\s*M\s*B\s*E\s*R\s*\}\s*\}|\{\{\s*PASSPORT_NUMBER\s*\}?\}/i'
+                => $map['PASSPORTNUMBER'] ?? '',
 
-            '/\{\{\s*(?:PASSPORT_ISSUING_OFFICES?|PLACE_OF_ISSUE)\s*\}\}/i'
-            => $map['PASSPORTISSUINGOFFICES'] ?? '',
-            '/\{\{\s*(?:ISSUING|ISSUING_AUTHORITY)\s*\}\}/i'
-            => $map['ISSUING'] ?? '',
+            // Passport Place of Issue
+            '/\{\{\s*(?:PASSPORT_ISSUING_OFFICES?|PLACE_OF_ISSUE)\s*\}?\}/i'
+                => $map['PASSPORTISSUINGOFFICES'] ?? '',
 
-            '/\{\{\s*(?:DATE\s+ISSUE|DATE_ISSUE|PASSPORT_ISSUE_DATE)\s*\}\}/i'
-            => $map['DATEISSUE'] ?? '',
-            '/\{\{\s*(?:DATE\s+EXPIRY|DATE_EXPIRY|PASSPORT_EXPIRY_DATE)\s*\}\}/i'
-            => $map['DATEEXPIRY'] ?? '',
+            // Issuing Authority (DFA)
+            '/\{\{\s*(?:ISSUING|ISSUING_AUTHORITY)\s*\}?\}/i'
+                => $map['ISSUING'] ?? 'DFA',
 
-            '/\{\{\s*(?:NATIONALITY|CITIZENSHIP)\s*\}\}/i'
-            => $map['NATIONALITY'] ?? '',
+            // Dates of Issue & Expiry
+            '/\{\{\s*(?:DATE\s+ISSUE|DATE_ISSUE|PASSPORT_ISSUE_DATE)\s*\}?\}/i'
+                => $map['DATEISSUE'] ?? '',
+            '/\{\{\s*(?:DATE\s+EXPIRY|DATE_EXPIRY|PASSPORT_EXPIRY_DATE)\s*\}?\}/i'
+                => $map['DATEEXPIRY'] ?? '',
 
-            '/(?:s|\$|\{\{)\s*\{\s*m\s*\}|\{\{\s*SEX_M\s*\}\}/i'
-            => $map['SEXM'] ?? '',
-            '/(?:s|\$|\{\{)\s*\{\s*f\s*\}|\{\{\s*SEX_F\s*\}\}/i'
-            => $map['SEXF'] ?? '',
+            // Nationality
+            '/\{\{\s*(?:NATIONALITY|CITIZENSHIP)\s*\}?\}/i'
+                => $map['NATIONALITY'] ?? 'FILIPINO',
 
-            '/(?:\$|s|\{\{)\s*\{\s*ms_s\s*\}|\{\{\s*MS_SINGLE\s*\}\}/i'
-            => $map['MSSINGLE'] ?? '',
-            '/(?:\$|s|\{\{)\s*\{\s*ms_m\s*\}|\{\{\s*MS_MARRIED\s*\}\}/i'
-            => $map['MSMARRIED'] ?? '',
-            '/(?:\$|s|\{\{)\s*\{\s*ms_w\s*\}|\{\{\s*MS_WIDOWED\s*\}\}/i'
-            => $map['MSWIDOWED'] ?? '',
-            '/(?:\$|s|\{\{)\s*\{\s*ms_d\s*\}|\{\{\s*MS_DIVORCED\s*\}\}/i'
-            => $map['MSDIVORCED'] ?? '',
+            // Gender / Sex Checkboxes
+            '/\$?\s*\{\s*m\s*\}|\{\{\s*m\s*\}\}|\{\{\s*SEX_M\s*\}\}/i'
+                => $map['SEXM'] ?? $map['M'] ?? '☐',
+            '/\$?\s*\{\s*f\s*\}|\{\{\s*f\s*\}\}|\{\{\s*SEX_F\s*\}\}/i'
+                => $map['SEXF'] ?? $map['F'] ?? '☐',
+
+            // Marital Status Checkboxes
+            '/(?:\$|s)?\s*\{\s*ms_s\s*\}|\{\{\s*MS_SINGLE\s*\}\}/i'
+                => $map['MSSINGLE'] ?? '☐',
+            '/(?:\$|s)?\s*\{\s*ms_m\s*\}|\{\{\s*MS_MARRIED\s*\}\}/i'
+                => $map['MSMARRIED'] ?? '☐',
+            '/(?:\$|s)?\s*\{\s*ms_w\s*\}|\{\{\s*MS_WIDOWED\s*\}\}/i'
+                => $map['MSWIDOWED'] ?? '☐',
+            '/(?:\$|s)?\s*\{\s*ms_d\s*\}|\{\{\s*MS_DIVORCED\s*\}\}/i'
+                => $map['MSDIVORCED'] ?? '☐',
+
+            // Port of Entry (Default: Narita)
+            '/\{\{\s*(?:PORT|PORT_OF_ENTRY|PORT_ENTRY)\s*\}?\}/i'
+                => $map['PORT'] ?? 'Narita',
+
+            // Date of Arrival in Japan (Nullable)
+            '/\{\{\s*(?:DATE_ARRIVAL|ARRIVAL_DATE|DATE_OF_ARRIVAL)\s*\}?\}/i'
+                => $map['DATEARRIVAL'] ?? '',
+
+            // Residential Address
+            '/\{\{\s*(?:ADDRESS|CURRENT_ADDRESS|RESIDENTIAL_ADDRESS)\s*\}?\}/i'
+                => $map['ADDRESS'] ?? '',
+
+            // Mobile / Contact Number
+            '/\{\{\s*(?:CONTACT_N|CONTACT_NO|MOBILE_NO|MOBILE|PHONE|CONTACT_NUMBER)\s*\}?\}/i'
+                => $map['CONTACTN'] ?? '',
         ];
 
         foreach ($replacements as $pattern => $val) {
