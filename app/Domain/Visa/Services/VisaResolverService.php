@@ -89,10 +89,22 @@ class VisaResolverService
         }
     }
 
-    public function resolve(ApplicantInternship $internship, ?GenerateVisaDTO $dto = null): array
+    /**
+     * Resolve applicant variables from either Applicant, ApplicantInternship, or Applicant ID.
+     */
+    public function resolve(Applicant|ApplicantInternship|int $target, ?GenerateVisaDTO $dto = null): array
     {
-        /** @var Applicant|null $applicant */
-        $applicant = $internship->applicant;
+        if ($target instanceof Applicant) {
+            $applicant = $target;
+        } elseif ($target instanceof ApplicantInternship) {
+            $applicant = $target->applicant ?? Applicant::find($target->applicant_id);
+        } else {
+            $applicant = Applicant::find($target);
+        }
+
+        if (! $applicant) {
+            return [];
+        }
 
         // ── 1. NAMES ────────────────────────────────────────────────────────
         $lastName   = Str::upper($this->pick($applicant, ['last_name', 'surname', 'lastname', 'family_name']) ?? '');
@@ -160,10 +172,10 @@ class VisaResolverService
         $nationality = Str::upper($this->pick($applicant, ['nationality', 'citizenship']) ?? 'FILIPINO');
 
         // ── 7. PASSPORT DETAILS ─────────────────────────────────────────────
-        $passport = $applicant?->passport
-            ?? $applicant?->passportInformation
-            ?? $applicant?->passport_information
-            ?? $applicant?->latestPassport
+        $passport = $applicant->passport
+            ?? $applicant->passportInformation
+            ?? $applicant->passport_information
+            ?? $applicant->latestPassport
             ?? null;
 
         $passportNumber = Str::upper(

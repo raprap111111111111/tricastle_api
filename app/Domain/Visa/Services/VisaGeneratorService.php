@@ -3,6 +3,7 @@
 namespace App\Domain\Visa\Services;
 
 use App\Domain\Visa\DTOs\GenerateVisaDTO;
+use App\Models\Applicant;
 use App\Models\ApplicantDocument;
 use App\Models\ApplicantInternship;
 use App\Models\DocumentType;
@@ -25,23 +26,64 @@ class VisaGeneratorService
         return $default === 'local' ? 'public' : $default;
     }
 
-    private function resolveTemplatePath(): string
+    /**
+     * Case-insensitive template path locator across multiple possible directories.
+     */
+    public function resolveTemplatePath(): string
     {
-        $candidates = [
-            resource_path('templates/VISA_APP.docx'),
-            resource_path('templates/VISA_APPLICATION_TEMPLATE.docx'),
-            resource_path('templates/visa_app.docx'),
-            resource_path('templates/Visa_App.docx'),
-            storage_path('app/templates/VISA_APP.docx'),
-            storage_path('app/templates/visa_app.docx'),
+        $directories = [
+            resource_path('templates'),
+            resource_path('Templates'),
+            app_path('Domain/Visa/Templates'),
+            storage_path('app/templates'),
+            storage_path('templates'),
+            base_path('templates'),
+            public_path('templates'),
         ];
 
-        foreach ($candidates as $path) {
+        $targetNames = [
+            'visa_app.docx',
+            'visa_application_template.docx',
+            'japan_visa.docx',
+            'visa_form.docx',
+        ];
+
+        // 1. Search directories case-insensitively
+        foreach ($directories as $dir) {
+            if (! is_dir($dir)) {
+                continue;
+            }
+
+            $files = scandir($dir) ?: [];
+            foreach ($files as $file) {
+                if ($file === '.' || $file === '..') {
+                    continue;
+                }
+
+                $lower = strtolower($file);
+                if (in_array($lower, $targetNames, true) || str_contains($lower, 'visa')) {
+                    $fullPath = rtrim($dir, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $file;
+                    if (is_file($fullPath) && filesize($fullPath) > 0) {
+                        return $fullPath;
+                    }
+                }
+            }
+        }
+
+        // 2. Direct exact path checks
+        $fallbacks = [
+            resource_path('templates/VISA_APP.docx'),
+            resource_path('templates/visa_app.docx'),
+            storage_path('app/templates/VISA_APP.docx'),
+        ];
+
+        foreach ($fallbacks as $path) {
             if (file_exists($path) && filesize($path) > 0) {
                 return $path;
             }
         }
 
+        Log::critical('[VISA] Template file VISA_APP.docx not found. Checked: ' . implode(', ', $directories));
         throw new RuntimeException('Visa template not found. Please ensure VISA_APP.docx exists in resources/templates/.');
     }
 
@@ -259,12 +301,33 @@ class VisaGeneratorService
         $zip->close();
     }
 
-    public function generate(ApplicantInternship $internship, ?GenerateVisaDTO $dto = null): InternshipDocument|ApplicantDocument
+    /**
+     * Generate document from either Applicant, ApplicantInternship, or Applicant ID.
+     */
+    public function generate(Applicant|ApplicantInternship|int $target, ?GenerateVisaDTO $dto = null): ApplicantDocument|InternshipDocument
     {
-        $payload = $this->resolver->resolve($internship, $dto);
+        // 1. Resolve Applicant and Internship models
+        if ($target instanceof Applicant) {
+            $applicant = $target;
+            $internship = $applicant->internships()->latest()->first();
+        } elseif ($target instanceof ApplicantInternship) {
+            $internship = $target;
+            $applicant = $internship->applicant ?? Applicant::find($internship->applicant_id);
+        } else {
+            $applicant = Applicant::findOrFail($target);
+            $internship = $applicant->internships()->latest()->first();
+        }
 
+        if (! $applicant) {
+            throw new RuntimeException('Applicant not found for Visa generation.');
+        }
+
+        // 2. Resolve payload
+        $payload = $this->resolver->resolve($applicant, $dto);
+
+        // 3. Prepare Work File
         $templatePath = $this->resolveTemplatePath();
-        $workFile = sys_get_temp_dir() . '/visa_work_' . uniqid('', true) . '.docx';
+        $workFile = tempnam(sys_get_temp_dir(), 'visa_') . '.docx';
 
         if (! @copy($templatePath, $workFile)) {
             throw new RuntimeException("Failed to copy template: {$workFile}");
@@ -274,10 +337,9 @@ class VisaGeneratorService
             $this->fillTemplate($workFile, $payload);
 
             // ── FORMAT TITLE: LAST NAME + FIRST NAME ─────────────────
-            $applicant = $internship->applicant;
-            $lastName  = strtoupper(trim(preg_replace('/[^A-Za-z0-9]+/', '_', (string) ($applicant?->last_name ?? ''))));
-            $firstName = strtoupper(trim(preg_replace('/[^A-Za-z0-9]+/', '_', (string) ($applicant?->first_name ?? ''))));
-            $nameTitle = trim("{$lastName}_{$firstName}", '_') ?: ('APPLICANT_' . ($applicant?->id ?? 'UNKNOWN'));
+            $lastName  = strtoupper(trim(preg_replace('/[^A-Za-z0-9]+/', '_', (string) ($applicant->last_name ?? ''))));
+            $firstName = strtoupper(trim(preg_replace('/[^A-Za-z0-9]+/', '_', (string) ($applicant->first_name ?? ''))));
+            $nameTitle = trim("{$lastName}_{$firstName}", '_') ?: ('APPLICANT_' . $applicant->id);
 
             $displayFileName = sprintf('%s_VISA.docx', $nameTitle);
 
@@ -289,42 +351,47 @@ class VisaGeneratorService
                 now()->format('Ymd_His')
             );
 
-            Storage::disk($this->disk())->put($storagePath, file_get_contents($workFile));
+            $fileContents = file_get_contents($workFile);
+            Storage::disk($this->disk())->put($storagePath, $fileContents);
+
+            // 4. Create document record
+            $applicantDoc = $this->syncToApplicantDocument($applicant->id, $storagePath, $displayFileName, $dto?->generatedBy);
+
+            if ($internship && $internship->exists && ! empty($internship->id)) {
+                $internDoc = InternshipDocument::create([
+                    'applicant_internship_id' => $internship->id,
+                    'document_type'           => 'visa_application',
+                    'document_no'             => sprintf('VISA-%s-%05d', now()->format('Y'), InternshipDocument::where('document_type', 'visa_application')->count() + 1),
+                    'file_path'               => $storagePath,
+                    'status'                  => 'generated',
+                    'generated_by'            => $dto?->generatedBy,
+                    'snapshot'                => $payload,
+                ]);
+
+                $internDoc->file_contents = $fileContents;
+                $internDoc->file_name = $displayFileName;
+                return $internDoc;
+            }
+
+            $doc = $applicantDoc ?? new ApplicantDocument([
+                'applicant_id'     => $applicant->id,
+                'document_type_id' => $this->resolveVisaDocumentTypeId(),
+                'file_path'        => $storagePath,
+                'file_name'        => $displayFileName,
+            ]);
+
+            $doc->file_contents = $fileContents;
+            $doc->file_name = $displayFileName;
+            return $doc;
         } catch (Throwable $e) {
-            Log::error('[VISA] Generation failed: ' . $e->getMessage());
+            Log::error('[VISA] Generation failed: ' . $e->getMessage(), [
+                'applicant_id' => $applicant->id,
+                'trace'        => $e->getTraceAsString(),
+            ]);
             throw new RuntimeException('Visa DOCX generation failed: ' . $e->getMessage(), 0, $e);
         } finally {
             @unlink($workFile);
         }
-
-        $applicantId = $internship->applicant_id ?? $applicant?->id;
-
-        // 1. If internship document exists
-        if ($internship->exists && ! empty($internship->id)) {
-            $document = InternshipDocument::create([
-                'applicant_internship_id' => $internship->id,
-                'document_type'           => 'visa_application',
-                'document_no'             => sprintf('VISA-%s-%05d', now()->format('Y'), InternshipDocument::where('document_type', 'visa_application')->count() + 1),
-                'file_path'               => $storagePath,
-                'status'                  => 'generated',
-                'generated_by'            => $dto?->generatedBy,
-                'snapshot'                => $payload,
-            ]);
-
-            $this->syncToApplicantDocument($applicantId, $storagePath, $displayFileName, $dto?->generatedBy);
-
-            return $document;
-        }
-
-        // 2. Standalone applicant fallback
-        $doc = $this->syncToApplicantDocument($applicantId, $storagePath, $displayFileName, $dto?->generatedBy);
-
-        return $doc ?? new ApplicantDocument([
-            'applicant_id'     => $applicantId,
-            'document_type_id' => $this->resolveVisaDocumentTypeId(),
-            'file_path'        => $storagePath,
-            'file_name'        => $displayFileName,
-        ]);
     }
 
     private function syncToApplicantDocument(?int $applicantId, string $filePath, string $displayName, ?int $generatedBy): ?ApplicantDocument
