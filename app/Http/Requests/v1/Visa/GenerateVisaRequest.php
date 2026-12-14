@@ -16,6 +16,7 @@ class GenerateVisaRequest extends FormRequest
         return [
             'port_of_entry'        => ['nullable', 'string', 'max:100'],
             'arrival_date'         => ['nullable', 'string', 'max:50'],
+            'format'               => ['nullable', 'string', 'in:docx,pdf'], // <-- Added this
             'gender'               => ['nullable', 'string', 'max:20'],
             'address'              => ['nullable', 'string', 'max:255'],
             'contact_number'       => ['nullable', 'string', 'max:50'],

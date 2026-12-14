@@ -16,6 +16,8 @@ use Illuminate\Support\Facades\Storage;
 use RuntimeException;
 use Throwable;
 use ZipArchive;
+use Symfony\Component\Process\Process;
+use Symfony\Component\Process\Exception\ProcessFailedException;
 
 class VisaGeneratorService
 {
@@ -880,5 +882,54 @@ class VisaGeneratorService
         } catch (Throwable) {
             return null;
         }
+    }
+
+    /**
+     * Convert a .docx file to .pdf using LibreOffice.
+     *
+     * @param string $docxPath Absolute path to the source .docx
+     * @return string Absolute path to the generated .pdf
+     * @throws \RuntimeException
+     */
+    public function convertToPdf(string $docxPath): string
+    {
+        $outputDir = dirname($docxPath);
+        $binary = PHP_OS_FAMILY === 'Windows'
+            ? '"C:\Program Files\LibreOffice\program\soffice.exe"'
+            : 'libreoffice';
+
+        // Command: libreoffice --headless --convert-to pdf --outdir <dir> <file>
+        $command = [
+            $binary,
+            '--headless',
+            '--convert-to',
+            'pdf',
+            '--outdir',
+            $outputDir,
+            $docxPath
+        ];
+
+        if (PHP_OS_FAMILY === 'Windows') {
+            $cmdLine = "{$binary} --headless --convert-to pdf --outdir " . escapeshellarg($outputDir) . " " . escapeshellarg($docxPath);
+            exec($cmdLine, $output, $returnVar);
+            if ($returnVar !== 0) {
+                throw new \RuntimeException("LibreOffice PDF conversion failed: " . implode("\n", $output));
+            }
+        } else {
+            $process = new Process($command);
+            $process->setTimeout(60);
+            $process->run();
+
+            if (!$process->isSuccessful()) {
+                throw new ProcessFailedException($process);
+            }
+        }
+
+        $pdfPath = preg_replace('/\.docx$/i', '.pdf', $docxPath);
+        if (!file_exists($pdfPath)) {
+            throw new \RuntimeException("PDF conversion failed: Output file not created.");
+        }
+
+        return $pdfPath;
     }
 }

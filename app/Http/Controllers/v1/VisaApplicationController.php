@@ -49,9 +49,11 @@ class VisaApplicationController extends Controller
             $last         = trim((string) preg_replace('/[^A-Za-z0-9]+/', '_', strtoupper($applicantModel->last_name ?? '')), '_');
             $first        = trim((string) preg_replace('/[^A-Za-z0-9]+/', '_', strtoupper($applicantModel->first_name ?? '')), '_');
             $fileName     = trim("{$last}_{$first}", '_') ?: "APPLICANT_{$applicantModel->id}";
-            $downloadName = "{$fileName}_VISA.docx";
+            $format       = strtolower((string) $request->input('format', 'docx'));
+            $ext          = $format === 'pdf' ? 'pdf' : 'docx';
+            $downloadName = "{$fileName}_VISA.{$ext}";
 
-            return $this->downloadDocument($document->file_path, $downloadName);
+            return $this->downloadDocument($document->file_path, $downloadName, $format);
         } catch (Throwable $e) {
             Log::error('[VISA CONTROLLER] generateByApplicant failed: ' . $e->getMessage(), [
                 'applicant_id' => $applicant,
@@ -99,9 +101,11 @@ class VisaApplicationController extends Controller
             $last         = trim((string) preg_replace('/[^A-Za-z0-9]+/', '_', strtoupper($applicant?->last_name ?? '')), '_');
             $first        = trim((string) preg_replace('/[^A-Za-z0-9]+/', '_', strtoupper($applicant?->first_name ?? '')), '_');
             $fileName     = trim("{$last}_{$first}", '_') ?: ('APPLICANT_' . ($applicant?->id ?? 'DOC'));
-            $downloadName = "{$fileName}_VISA.docx";
+            $format       = strtolower((string) $request->input('format', 'docx'));
+            $ext          = $format === 'pdf' ? 'pdf' : 'docx';
+            $downloadName = "{$fileName}_VISA.{$ext}";
 
-            return $this->downloadDocument($document->file_path, $downloadName);
+            return $this->downloadDocument($document->file_path, $downloadName, $format);
         } catch (Throwable $e) {
             Log::error('[VISA CONTROLLER] generate failed: ' . $e->getMessage(), [
                 'internship_id' => $internship,
@@ -246,32 +250,40 @@ class VisaApplicationController extends Controller
     }
 
     /**
-     * Download or stream generated .docx file safely across Local, S3, or R2 disks.
+     * Download or stream generated file safely across Local, S3, or R2 disks,
+     * with optional PDF conversion.
      */
-    private function downloadDocument(string $filePath, ?string $downloadName = null): Response
+    private function downloadDocument(string $filePath, ?string $downloadName = null, string $format = 'docx'): Response
     {
         $default = config('filesystems.default', 'public');
         $disk    = $default === 'local' ? 'public' : $default;
         $name    = $downloadName ?: basename($filePath);
 
+        $localPath = null;
         if (Storage::disk($disk)->exists($filePath)) {
-            $contents = Storage::disk($disk)->get($filePath);
-
-            return response($contents, 200, [
-                'Content-Type'                  => 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-                'Content-Disposition'           => 'attachment; filename="' . $name . '"',
-                'Access-Control-Expose-Headers' => 'Content-Disposition',
-            ]);
+            $localPath = Storage::disk($disk)->path($filePath);
+        } elseif (file_exists(storage_path('app/public/' . $filePath))) {
+            $localPath = storage_path('app/public/' . $filePath);
         }
 
-        $localPath = storage_path('app/public/' . $filePath);
-        if (file_exists($localPath)) {
-            return response()->download($localPath, $name, [
-                'Content-Type'                  => 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-                'Access-Control-Expose-Headers' => 'Content-Disposition',
-            ]);
+        if (! $localPath || ! file_exists($localPath)) {
+            throw new RuntimeException("Generated visa document was not found at path: [{$filePath}]");
         }
 
-        throw new RuntimeException("Generated visa document was not found at path: [{$filePath}]");
+        // If PDF format is requested, convert .docx to .pdf
+        if ($format === 'pdf') {
+            $pdfPath = $this->visaGenerator->convertToPdf($localPath);
+
+            return response()->download($pdfPath, $name, [
+                'Content-Type'                  => 'application/pdf',
+                'Access-Control-Expose-Headers' => 'Content-Disposition',
+            ])->deleteFileAfterSend(true);
+        }
+
+        // Default: docx
+        return response()->download($localPath, $name, [
+            'Content-Type'                  => 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+            'Access-Control-Expose-Headers' => 'Content-Disposition',
+        ]);
     }
-}
+}   
