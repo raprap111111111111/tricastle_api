@@ -253,20 +253,49 @@ class VisaApplicationController extends Controller
      * Download or stream generated file safely across Local, S3, or R2 disks,
      * with optional PDF conversion.
      */
+    /**
+     * Download or stream generated file safely across Local, S3, R2, or absolute paths,
+     * with optional PDF conversion.
+     */
     private function downloadDocument(string $filePath, ?string $downloadName = null, string $format = 'docx'): Response
     {
         $default = config('filesystems.default', 'public');
         $disk    = $default === 'local' ? 'public' : $default;
         $name    = $downloadName ?: basename($filePath);
 
-        $localPath = null;
-        if (Storage::disk($disk)->exists($filePath)) {
-            $localPath = Storage::disk($disk)->path($filePath);
-        } elseif (file_exists(storage_path('app/public/' . $filePath))) {
-            $localPath = storage_path('app/public/' . $filePath);
+        // Check all possible paths where the file could be saved
+        $candidates = [
+            $filePath, // Direct absolute path
+            storage_path('app/public/' . ltrim($filePath, '/')),
+            storage_path('app/private/' . ltrim($filePath, '/')),
+            storage_path('app/' . ltrim($filePath, '/')),
+            public_path('storage/' . ltrim($filePath, '/')),
+        ];
+
+        try {
+            if (Storage::disk($disk)->exists($filePath)) {
+                $candidates[] = Storage::disk($disk)->path($filePath);
+            }
+            if (Storage::disk('public')->exists($filePath)) {
+                $candidates[] = Storage::disk('public')->path($filePath);
+            }
+            if (Storage::disk('local')->exists($filePath)) {
+                $candidates[] = Storage::disk('local')->path($filePath);
+            }
+        } catch (Throwable) {
+            // Ignore disk resolution failures and fallback to candidates
         }
 
-        if (! $localPath || ! file_exists($localPath)) {
+        $localPath = null;
+        foreach ($candidates as $candidate) {
+            if ($candidate && file_exists($candidate) && is_file($candidate)) {
+                $localPath = $candidate;
+                break;
+            }
+        }
+
+        if (! $localPath) {
+            Log::error("[VISA CONTROLLER] File not found. Checked locations: " . implode(', ', array_filter($candidates)));
             throw new RuntimeException("Generated visa document was not found at path: [{$filePath}]");
         }
 
@@ -286,4 +315,4 @@ class VisaApplicationController extends Controller
             'Access-Control-Expose-Headers' => 'Content-Disposition',
         ]);
     }
-}   
+}

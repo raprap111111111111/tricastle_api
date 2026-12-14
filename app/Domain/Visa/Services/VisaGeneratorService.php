@@ -14,10 +14,10 @@ use DOMDocument;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
 use RuntimeException;
+use Symfony\Component\Process\Exception\ProcessFailedException;
+use Symfony\Component\Process\Process;
 use Throwable;
 use ZipArchive;
-use Symfony\Component\Process\Process;
-use Symfony\Component\Process\Exception\ProcessFailedException;
 
 class VisaGeneratorService
 {
@@ -256,7 +256,6 @@ class VisaGeneratorService
         $rId     = $isChecked ? 'rIdBoxChecked' : 'rIdBoxUnchecked';
         $docPrId = $imgSeq;
 
-        // Exact 0.155 inch square to fit inline without altering line height
         $cx = 141732;
         $cy = 141732;
 
@@ -331,13 +330,17 @@ class VisaGeneratorService
         $xml = preg_replace('/<w:smartTag\b[^>]*>(.*?)<\/w:smartTag>/is', '$1', $xml) ?? $xml;
         $xml = preg_replace('/<w:vertAlign\s+w:val="(?:subscript|superscript)"\s*\/>/i', '', $xml) ?? $xml;
 
-        // 3. Auto-heal any template typos from manual editing
+        // 3. Compact paragraph spacing to prevent 2nd page spills
+        $xml = preg_replace('/<w:spacing\b([^>]*?)\bw:after="[0-9]+"/i', '<w:spacing$1 w:after="0"', $xml) ?? $xml;
+        $xml = preg_replace('/<w:spacing\b([^>]*?)\bw:before="[0-9]+"/i', '<w:spacing$1 w:before="0"', $xml) ?? $xml;
+
+        // 4. Auto-heal any template typos from manual editing
         $xml = preg_replace('/([a-zA-Z:])\{m\}/iu', '$1 {m}', $xml) ?? $xml;
         $xml = preg_replace('/\{m(?=Widowed)/iu', '{md} ', $xml) ?? $xml;
         $xml = preg_replace('/\{w(?=\s*Divorced)/iu', '{wd} ', $xml) ?? $xml;
         $xml = preg_replace('/\{D(?=[\s<]|$)/u', '{D} ', $xml) ?? $xml;
 
-        // 4. Resolve components (Strictly trimmed without rogue padding)
+        // 5. Resolve components (Strictly trimmed without rogue padding)
         $city     = trim($map['CITY'] ?? $map['PBIRTHDATE'] ?? '');
         $province = trim($map['PROVINCE'] ?? $map['PPROVINCE'] ?? '');
         $country  = trim($map['COUNTRY'] ?? $map['PCOUNTRY'] ?? 'Philippines');
@@ -348,7 +351,7 @@ class VisaGeneratorService
         $dateArrivalVal = trim($map['DATEARRIVAL'] ?? '');
         $addressVal     = trim($map['ADDRESS'] ?? '');
 
-        // 5. Replace text placeholders
+        // 6. Replace text placeholders
         $replacements = [
             // Surname
             $this->makeXmlTagTolerantPattern(
@@ -683,7 +686,7 @@ class VisaGeneratorService
             $xml        = preg_replace_callback($pattern, static fn() => $escapedVal, $xml) ?? $xml;
         }
 
-        // 6. Checkbox checked states
+        // 7. Checkbox checked states
         $isMaleChecked   = in_array(trim((string)($map['SEXM'] ?? '')), ['☒', 'X', 'x', '1', 'true'], true);
         $isFemaleChecked = in_array(trim((string)($map['SEXF'] ?? '')), ['☒', 'X', 'x', '1', 'true'], true);
 
@@ -696,7 +699,7 @@ class VisaGeneratorService
             $isSingleChecked = true;
         }
 
-        // 7. Inject strictly sized DrawingML checkboxes
+        // 8. Inject strictly sized DrawingML checkboxes
         $xml = str_replace(
             [
                 '___BOX_SEXM___',
@@ -717,10 +720,8 @@ class VisaGeneratorService
             $xml
         );
 
-        // 8. Clean up orphan commas caused by empty birthplace city/province across runs
-        $xml = $this->cleanOrphanCommas($xml);
-
-        return $xml;
+        // 9. Clean up orphan commas caused by empty birthplace city/province across runs
+        return $this->cleanOrphanCommas($xml);
     }
 
     private function fillTemplate(string $docxPath, array $payload): void
@@ -732,7 +733,6 @@ class VisaGeneratorService
             throw new RuntimeException("Cannot open DOCX archive: {$docxPath}");
         }
 
-        // Inject the X_box.png and box.png images and relationships
         $this->injectCheckboxImages($zip);
 
         for ($i = 0; $i < $zip->numFiles; $i++) {
@@ -748,7 +748,6 @@ class VisaGeneratorService
 
             $newXml = $this->processDocumentXml($xml, $map);
 
-            // Validate XML structure
             libxml_use_internal_errors(true);
             $dom = new DOMDocument();
             if (! $dom->loadXML($newXml)) {
@@ -813,6 +812,8 @@ class VisaGeneratorService
                 throw new RuntimeException('Failed to read generated Word document binary.');
             }
 
+            // Ensure destination directory exists before writing
+            Storage::disk($this->disk())->makeDirectory(dirname($storagePath));
             Storage::disk($this->disk())->put($storagePath, $fileContents);
 
             $applicantDoc = $this->syncToApplicantDocument($applicant->id, $storagePath, $displayFileName, $dto?->generatedBy);
@@ -886,50 +887,116 @@ class VisaGeneratorService
 
     /**
      * Convert a .docx file to .pdf using LibreOffice.
-     *
-     * @param string $docxPath Absolute path to the source .docx
-     * @return string Absolute path to the generated .pdf
-     * @throws \RuntimeException
+     * Container-hardened with /tmp execution to bypass permission locks.
      */
     public function convertToPdf(string $docxPath): string
     {
-        $outputDir = dirname($docxPath);
-        $binary = PHP_OS_FAMILY === 'Windows'
-            ? '"C:\Program Files\LibreOffice\program\soffice.exe"'
-            : 'libreoffice';
+        if (! file_exists($docxPath)) {
+            throw new RuntimeException("Source DOCX file not found for conversion: [{$docxPath}]");
+        }
 
-        // Command: libreoffice --headless --convert-to pdf --outdir <dir> <file>
+        $candidates = match (PHP_OS_FAMILY) {
+            'Windows' => [
+                'C:\Program Files\LibreOffice\program\soffice.exe',
+                'C:\Program Files (x86)\LibreOffice\program\soffice.exe',
+            ],
+            'Darwin' => [
+                '/Applications/LibreOffice.app/Contents/MacOS/soffice',
+                'soffice',
+                'libreoffice',
+            ],
+            default => [
+                '/usr/bin/libreoffice',
+                '/usr/bin/soffice',
+                'libreoffice',
+                'soffice',
+            ],
+        };
+
+        $binary = null;
+        foreach ($candidates as $candidate) {
+            if (file_exists($candidate) || $this->commandExists($candidate)) {
+                $binary = $candidate;
+                break;
+            }
+        }
+
+        if (! $binary) {
+            throw new RuntimeException("LibreOffice binary not found on this system.");
+        }
+
+        $tempOutputDir = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'lo_pdf_' . uniqid('', true);
+        if (! is_dir($tempOutputDir)) {
+            mkdir($tempOutputDir, 0777, true);
+        }
+
+        $userProfileDir = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'lo_profile_' . uniqid('', true);
+
         $command = [
             $binary,
             '--headless',
+            "-env:UserInstallation=file://{$userProfileDir}",
             '--convert-to',
             'pdf',
             '--outdir',
-            $outputDir,
-            $docxPath
+            $tempOutputDir,
+            $docxPath,
         ];
 
-        if (PHP_OS_FAMILY === 'Windows') {
-            $cmdLine = "{$binary} --headless --convert-to pdf --outdir " . escapeshellarg($outputDir) . " " . escapeshellarg($docxPath);
-            exec($cmdLine, $output, $returnVar);
-            if ($returnVar !== 0) {
-                throw new \RuntimeException("LibreOffice PDF conversion failed: " . implode("\n", $output));
-            }
-        } else {
-            $process = new Process($command);
-            $process->setTimeout(60);
-            $process->run();
+        try {
+            if (PHP_OS_FAMILY === 'Windows') {
+                $cmdLine = "\"{$binary}\" --headless \"-env:UserInstallation=file://{$userProfileDir}\" --convert-to pdf --outdir " . escapeshellarg($tempOutputDir) . " " . escapeshellarg($docxPath);
+                exec($cmdLine, $output, $returnVar);
+                if ($returnVar !== 0) {
+                    throw new RuntimeException("LibreOffice conversion error: " . implode("\n", $output));
+                }
+            } else {
+                $process = new Process($command);
+                $process->setTimeout(90);
+                $process->run();
 
-            if (!$process->isSuccessful()) {
-                throw new ProcessFailedException($process);
+                if (! $process->isSuccessful()) {
+                    throw new ProcessFailedException($process);
+                }
+            }
+
+            $generatedTempPdf = $tempOutputDir . DIRECTORY_SEPARATOR . pathinfo($docxPath, PATHINFO_FILENAME) . '.pdf';
+
+            if (! file_exists($generatedTempPdf)) {
+                throw new RuntimeException("PDF output was not generated at [{$generatedTempPdf}].");
+            }
+
+            $finalPdfPath = preg_replace('/\.docx$/i', '.pdf', $docxPath);
+            copy($generatedTempPdf, $finalPdfPath);
+
+            return $finalPdfPath;
+        } finally {
+            if (is_dir($tempOutputDir)) {
+                @array_map('unlink', glob("{$tempOutputDir}/*") ?: []);
+                @rmdir($tempOutputDir);
+            }
+            if (is_dir($userProfileDir)) {
+                $this->recursiveRmdir($userProfileDir);
             }
         }
+    }
 
-        $pdfPath = preg_replace('/\.docx$/i', '.pdf', $docxPath);
-        if (!file_exists($pdfPath)) {
-            throw new \RuntimeException("PDF conversion failed: Output file not created.");
+    private function commandExists(string $command): bool
+    {
+        $test = PHP_OS_FAMILY === 'Windows' ? "where $command" : "which $command";
+        return ! empty(shell_exec($test));
+    }
+
+    private function recursiveRmdir(string $dir): void
+    {
+        if (! is_dir($dir)) {
+            return;
         }
-
-        return $pdfPath;
+        $files = array_diff(scandir($dir) ?: [], ['.', '..']);
+        foreach ($files as $file) {
+            $path = "{$dir}/{$file}";
+            is_dir($path) ? $this->recursiveRmdir($path) : @unlink($path);
+        }
+        @rmdir($dir);
     }
 }
