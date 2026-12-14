@@ -16,6 +16,8 @@ class BulkGenerateMoaRequest extends FormRequest
             'batch_id'              => ['nullable', 'integer', 'exists:batches,id'],
             'only_current'          => ['nullable', 'boolean'],
             'agreement_date'        => ['nullable', 'date'],
+            'port_of_entry'         => ['nullable', 'string', 'max:255'],
+            'arrival_date'          => ['nullable', 'date'],
             'municipality'          => ['nullable', 'string', 'max:120'],
             'contract_start'        => ['nullable', 'date'],
             'contract_end'          => ['nullable', 'date'],

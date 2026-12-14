@@ -16,6 +16,8 @@ class UpdateInternshipAction
                 'internship_program_id'  => $dto->internshipProgramId,
                 'program_type'           => $dto->programType,
                 'status'                 => $dto->status,
+                'port_of_entry'          => $dto->portOfEntry ?? 'Narita',
+                'arrival_date'           => $dto->arrivalDate,
                 'dispatching_company_id' => $dto->dispatchingCompanyId,
                 'accepting_company_id'   => $dto->acceptingCompanyId,
                 'receiving_company_id'   => $dto->receivingCompanyId,

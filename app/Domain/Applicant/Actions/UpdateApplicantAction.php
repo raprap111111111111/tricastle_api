@@ -37,8 +37,8 @@ class UpdateApplicantAction
                 'date_of_birth'      => $dto->dateOfBirth,
                 'gender'             => $dto->gender,
                 'civil_status'       => $dto->civilStatus instanceof CivilStatus
-                                            ? $dto->civilStatus->value
-                                            : $dto->civilStatus,
+                    ? $dto->civilStatus->value
+                    : $dto->civilStatus,
                 'number_of_children' => $dto->numberOfChildren,
                 'nationality'        => $dto->nationality,
                 'facebook_url'       => $dto->facebookUrl,
@@ -49,7 +49,6 @@ class UpdateApplicantAction
                 'trade_test_try'          => $dto->tradeTestTry,
                 'trade_test_date'         => $dto->tradeTestDate,
                 'birthplace'              => $dto->birthplace,
-                'religion'                => $dto->religion,
                 'english_proficiency_pct' => $dto->englishProficiencyPct,
 
                 // ── Physical ─────────────────────────────────────────────────
@@ -68,6 +67,7 @@ class UpdateApplicantAction
                 // ── Passport / IDs ───────────────────────────────────────────
                 'passport_number'            => $dto->passportNumber,
                 'passport_expiry'            => $dto->passportExpiry,
+                'passport_issue_date'        => $dto->passportIssueDate,
                 'passport_issuing_office_id' => $dto->passportIssuingOfficeId, // Mapped
                 'sss_number'                 => $dto->sssNumber,
                 'tin_number'                 => $dto->tinNumber,

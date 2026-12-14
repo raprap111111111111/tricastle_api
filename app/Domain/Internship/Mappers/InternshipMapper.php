@@ -25,6 +25,8 @@ class InternshipMapper
             internshipProgramId:     $request->validated('internship_program_id'),
             programType:             $request->validated('program_type') ?? 'titp',
             dispatchingCompanyId:    $request->validated('dispatching_company_id'),
+            portOfEntry:             $request->validated('port_of_entry'),
+            arrivalDate:             $request->validated('arrival_date'),
             acceptingCompanyId:      $request->validated('accepting_company_id'),
             receivingCompanyId:      $request->validated('receiving_company_id'),
             jobDescription:          $request->validated('job_description'),
@@ -44,6 +46,7 @@ class InternshipMapper
             // 🎯 PASSPORT FIELDS ADDED HERE:
             passportNumber:          $request->validated('passport_number'),
             passportIssuingOfficeId: $request->validated('passport_issuing_office_id'),
+            passportExpiry:            $request->validated('passport_expiry'),
             passportIssueDate:       $request->validated('passport_issue_date'),
             guarantors:              $request->validated('guarantors'),
             createdBy:               $request->user()?->id,

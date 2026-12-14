@@ -99,6 +99,7 @@ class CreateApplicantAction
                 // ── Passport / IDs ───────────────────────────────────────────
                 'passport_number'            => $dto->passportNumber,
                 'passport_expiry'            => $dto->passportExpiry,
+                'passport_issue_date'       => $dto->passportIssueDate,
                 'passport_issuing_office_id' => $dto->passportIssuingOfficeId,
                 'sss_number'                 => $dto->sssNumber,
                 'tin_number'                 => $dto->tinNumber,

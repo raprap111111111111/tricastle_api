@@ -12,7 +12,7 @@ class ApplicantRepository extends BaseRepository
     protected string $model = Applicant::class;
 
     protected array $relations = [
-        'assignedStaff:id,name',
+        'assignedStaff:id,first_name,last_name,email',
         'passportOffice:id,region,name,address',
         'applicantBatches.batch.company.category',
         'currentDocuments:id,applicant_id,document_type_id,file_path,file_name,status',
@@ -64,6 +64,7 @@ class ApplicantRepository extends BaseRepository
         'quality_grade',
         'passport_expiry',
         'passport_issuing_office_id',
+        'passport_issue_date',
         'skill_category',
         'jlpt_level',
         'years_japan_experience',

@@ -47,6 +47,7 @@ class PublicRegisterApplicantRequest extends FormRequest
 
             // Passport & IDs
             'passport_number'                => $this->filled('passport_number') ? strtoupper(trim($this->input('passport_number'))) : null,
+            'passport_issue_date'                => $this->filled('passport_issue_date') ? $this->input('passport_issue_date') : null,
             'passport_expiry'                => $this->filled('passport_expiry') ? $this->input('passport_expiry') : null,
             'sss_number'                     => $this->filled('sss_number') ? trim($this->input('sss_number')) : null,
             'tin_number'                     => $this->filled('tin_number') ? trim($this->input('tin_number')) : null,
@@ -143,7 +144,9 @@ class PublicRegisterApplicantRequest extends FormRequest
 
             // Passport & IDs
             'passport_number'            => ['nullable', 'string', 'max:50'],
+            'passport_issue_date'        => ['nullable', 'date'],
             'passport_expiry'            => ['nullable', 'date'],
+            'passport_issuing_office_id' => ['nullable', 'integer'],
             'sss_number'                 => ['nullable', 'string', 'max:50'],
             'tin_number'                 => ['nullable', 'string', 'max:50'],
             'philhealth_number'          => ['nullable', 'string', 'max:50'],

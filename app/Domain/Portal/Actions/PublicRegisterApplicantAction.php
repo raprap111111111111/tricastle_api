@@ -48,7 +48,9 @@ class PublicRegisterApplicantAction
 
                 // Passport & IDs
                 'passport_number'                => $dto->passportNumber,
+                'passport_issue_date'            => $dto->passportIssueDate,       // 👈 ADDED HERE
                 'passport_expiry'                => $dto->passportExpiry,
+                'passport_issuing_office_id'     => $dto->passportIssuingOfficeId, // 👈 ADDED HERE
                 'sss_number'                     => $dto->sssNumber,
                 'tin_number'                     => $dto->tinNumber,
                 'philhealth_number'              => $dto->philhealthNumber,

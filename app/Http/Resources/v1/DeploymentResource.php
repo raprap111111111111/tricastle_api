@@ -71,6 +71,8 @@ class DeploymentResource extends JsonResource
                     'nationality'     => $this->applicant->nationality,
                     'passport_number' => $this->applicant->passport_number,
                     'passport_expiry' => $this->applicant->passport_expiry,
+                    'passport_issue_date' => $this->applicant->passport_issue_date,
+                    'passport_issuing_office_id' => $this->applicant->passport_issuing_office_id,
                     'status'          => $this->applicant->status,
                 ]),
 

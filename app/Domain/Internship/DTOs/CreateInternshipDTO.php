@@ -13,6 +13,8 @@ final readonly class CreateInternshipDTO
         public ?int    $acceptingCompanyId = null,
         public ?int    $receivingCompanyId = null,
         public ?string $jobDescription = null,
+        public ?string $portOfEntry = null,
+        public ?string $arrivalDate = null,
         public ?string $placeOfInternship = null,
         public ?string $municipality = null,
         public ?string $agreementDate = null,
@@ -30,6 +32,7 @@ final readonly class CreateInternshipDTO
         public ?string $passportNumber = null,
         public ?int    $passportIssuingOfficeId = null,
         public ?string $passportIssueDate = null,
+        public ?string $passportExpiry = null,
         public ?array  $guarantors = null,
         public ?int    $createdBy = null,
     ) {}

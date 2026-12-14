@@ -20,6 +20,8 @@ class UpdateInternshipRequest extends FormRequest
             'dispatching_company_id' => ['sometimes', 'nullable', 'integer', 'exists:companies,id'],
             'accepting_company_id'   => ['sometimes', 'nullable', 'integer', 'exists:companies,id'],
             'receiving_company_id'   => ['sometimes', 'nullable', 'integer', 'exists:companies,id'],
+            'port_of_entry'           => ['sometimes', 'nullable', 'string', 'max:255'],
+            'arrival_date'            => ['sometimes', 'nullable', 'date'],
             'job_description'        => ['sometimes', 'nullable', 'string', 'max:255'],
             'place_of_internship'    => ['sometimes', 'nullable', 'string', 'max:255'],
             'municipality'           => ['sometimes', 'nullable', 'string', 'max:120'],

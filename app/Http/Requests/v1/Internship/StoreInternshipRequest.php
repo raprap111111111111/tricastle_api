@@ -24,6 +24,8 @@ class StoreInternshipRequest extends FormRequest
             'accepting_company_id'    => ['nullable', 'integer', 'exists:companies,id'],
             'receiving_company_id'    => ['nullable', 'integer', 'exists:companies,id'],
             'job_description'         => ['nullable', 'string', 'max:255'],
+            'port_of_entry'           => ['nullable', 'string', 'max:255'],
+            'arrival_date'            => ['nullable', 'date'],
             'place_of_internship'     => ['nullable', 'string', 'max:255'],
             'municipality'            => ['nullable', 'string', 'max:120'],
             'agreement_date'          => ['nullable', 'date'],
@@ -41,6 +43,7 @@ class StoreInternshipRequest extends FormRequest
             // 🎯 Passport Fields
             'passport_number'            => ['nullable', 'string', 'max:50'],
             'passport_issuing_office_id' => ['nullable', 'integer', 'exists:passport_issuing_offices,id'],
+            'passport_expiry'            => ['nullable', 'date'],
             'passport_issue_date'        => ['nullable', 'date'],
 
             // Guarantors

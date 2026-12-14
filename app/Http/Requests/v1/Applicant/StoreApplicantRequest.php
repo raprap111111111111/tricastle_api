@@ -61,6 +61,7 @@ class StoreApplicantRequest extends FormRequest
             // ── Passport / IDs ────────────────────────────────────────────
             'passport_number'            => ['nullable', 'string', 'max:50'],
             'passport_expiry'            => ['nullable', 'date'],
+            'passport_issue_date'        => ['nullable', 'date'],
             'passport_issuing_office_id' => ['nullable', 'integer', 'exists:passport_issuing_offices,id'],
             'sss_number'                 => ['nullable', 'string', 'max:50'],
             'tin_number'                 => ['nullable', 'string', 'max:50'],

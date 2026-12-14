@@ -12,7 +12,7 @@ class InternshipRepository extends BaseRepository
 
     protected array $relations = [
         'applicant:id,applicant_code,first_name,middle_name,last_name,suffix,passport_number,passport_issuing_office_id,passport_issue_date,status',
-        'applicant.passportOffice:id,region,name,address',
+        'applicant.passportIssuingOffice:id,region,name,city,address',
         'batch:id,batch_number,name,country,is_active',
         'program:id,code,name,program_type',
         'receivingCompany:id,code,name',
@@ -24,6 +24,7 @@ class InternshipRepository extends BaseRepository
         'job_description',
         'place_of_internship',
         'municipality',
+        'port_of_entry',
         'change_reason',
     ];
 
@@ -37,6 +38,8 @@ class InternshipRepository extends BaseRepository
         'receiving_company_id',
         'accepting_company_id',
         'dispatching_company_id',
+        'port_of_entry',
+        'arrival_date',
     ];
 
     protected array $sortable = [
@@ -45,6 +48,7 @@ class InternshipRepository extends BaseRepository
         'program_type',
         'contract_start',
         'contract_end',
+        'arrival_date',
         'is_current',
         'created_at',
         'updated_at',
@@ -102,7 +106,7 @@ class InternshipRepository extends BaseRepository
     {
         return ApplicantInternship::with([
             'applicant.guarantors',
-            'applicant.passportOffice',
+            'applicant.passportIssuingOffice',
             'batch',
             'program.dispatchingCompany',
             'program.acceptingCompany',

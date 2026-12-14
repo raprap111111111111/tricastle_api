@@ -58,6 +58,7 @@ class ApplicantMapper
             // ── Passport / IDs ────────────────────────────────────────────
             passportNumber:          $request->validated('passport_number'),
             passportExpiry:          $request->validated('passport_expiry'),
+            passportIssueDate:       $request->validated('passport_issue_date'),
             passportIssuingOfficeId: $request->validated('passport_issuing_office_id'),
             sssNumber:               $request->validated('sss_number'),
             tinNumber:               $request->validated('tin_number'),

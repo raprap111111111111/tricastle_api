@@ -17,6 +17,7 @@ class GetPortalMeAction
         'religion',
         'passport_number',
         'passport_expiry',
+        'passport_issue_date',
         'emergency_contact_name',
         'emergency_contact_relationship',
         'emergency_contact_phone',

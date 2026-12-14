@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 namespace App\Domain\Visa\Services;
 
 use App\Domain\Visa\DTOs\GenerateVisaDTO;
@@ -8,6 +10,7 @@ use App\Models\ApplicantDocument;
 use App\Models\ApplicantInternship;
 use App\Models\DocumentType;
 use App\Models\InternshipDocument;
+use DOMDocument;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
 use RuntimeException;
@@ -42,10 +45,9 @@ class VisaGeneratorService
         ];
 
         $targetNames = [
-            'VISA_APP.docx',
             'visa_app.docx',
-            'visa_application_template.docx',
             'japan_visa.docx',
+            'visa_application_template.docx',
             'visa_form.docx',
         ];
 
@@ -89,33 +91,39 @@ class VisaGeneratorService
     private function resolveVisaDocumentTypeId(): int
     {
         $docType = DocumentType::whereIn('code', [
-            'VISA_APP', 'VISA', 'VISA_APPLICATION', 'JAPAN_VISA', 'VISA_FORM'
+            'VISA_APP',
+            'VISA',
+            'VISA_APPLICATION',
+            'JAPAN_VISA',
+            'VISA_FORM',
         ])
             ->orWhere('name', 'LIKE', '%Visa%')
             ->first();
 
         if ($docType) {
-            return $docType->id;
+            return (int) $docType->id;
         }
 
         try {
-            $created = DocumentType::create([
-                'code'        => 'VISA_APP',
-                'name'        => 'Japan Visa Application Form',
-                'category'    => 'visa',
-                'description' => 'Official Japan Visa Application Form',
-                'is_active'   => true,
-                'is_required' => false,
-            ]);
-            return $created->id;
+            $created = DocumentType::firstOrCreate(
+                ['code' => 'VISA_APP'],
+                [
+                    'name'        => 'Japan Visa Application Form',
+                    'category'    => 'visa',
+                    'description' => 'Official Japan Visa Application Form',
+                    'is_active'   => true,
+                    'is_required' => false,
+                ]
+            );
+            return (int) $created->id;
         } catch (Throwable) {
             return (int) (DocumentType::value('id') ?? 1);
         }
     }
 
-    private function normKey(string $k): string
+    private function normKey(string $key): string
     {
-        return strtoupper(preg_replace('/[^A-Za-z0-9]/', '', $k));
+        return strtoupper((string) preg_replace('/[^A-Za-z0-9]/', '', $key));
     }
 
     private function buildMap(array $payload): array
@@ -128,6 +136,10 @@ class VisaGeneratorService
         $aliases = [
             'M'                     => 'SEXM',
             'F'                     => 'SEXF',
+            'S'                     => 'MSSINGLE',
+            'MD'                    => 'MSMARRIED',
+            'WD'                    => 'MSWIDOWED',
+            'D'                     => 'MSDIVORCED',
             'MSS'                   => 'MSSINGLE',
             'MSM'                   => 'MSMARRIED',
             'MSW'                   => 'MSWIDOWED',
@@ -140,7 +152,10 @@ class VisaGeneratorService
             'DOB'                   => 'BIRTHDATE',
             'DATEOFBIRTH'           => 'BIRTHDATE',
             'PASSPORTNO'            => 'PASSPORTNUMBER',
+            'PASSPORTNUMBER'        => 'PASSPORTNUMBER',
             'PASSPORTISSUINGOFFICE' => 'PASSPORTISSUINGOFFICES',
+            'PLACEISSUE'            => 'PASSPORTISSUINGOFFICES',
+            'PLACEOFISSUE'          => 'PASSPORTISSUINGOFFICES',
             'DATEISSUE'             => 'DATEISSUE',
             'DATEEXPIRY'            => 'DATEEXPIRY',
             'ISSUINGAUTHORITY'      => 'ISSUING',
@@ -152,6 +167,9 @@ class VisaGeneratorService
             'CONTACTNUMBER'         => 'CONTACTN',
             'MOBILENO'              => 'CONTACTN',
             'CURRENTADDRESS'        => 'ADDRESS',
+            'RESIDENTIALADDRESS'    => 'ADDRESS',
+            'PRESENTADDRESS'        => 'ADDRESS',
+            'PERMANENTADDRESS'      => 'ADDRESS',
         ];
 
         foreach ($aliases as $alias => $target) {
@@ -163,121 +181,536 @@ class VisaGeneratorService
         return $map;
     }
 
-    private function processDocumentXml(string $xml, array $map): string
+    private function makeXmlTagTolerantPattern(string ...$tokens): string
     {
-        // 1. Merge XML runs that split macro placeholders (e.g. {{ ... }} or ${ ... })
-        // This removes the <w:t> boundaries inserted by Word between placeholder characters.
-        for ($i = 0; $i < 3; $i++) {
-            $xml = preg_replace_callback(
-                '/(?:\{|\$)(?:[^{}]|<\/?w:[^>]+>)+?\}/su',
-                function ($m) {
-                    return preg_replace('/<\/w:t\s*>.*?<w:t(?:\s+[^>]*)?>/su', '', $m[0]);
-                },
-                $xml
-            ) ?? $xml;
+        $patterns = [];
+        foreach ($tokens as $token) {
+            $chars     = preg_split('//u', $token, -1, PREG_SPLIT_NO_EMPTY);
+            $lastIndex = count($chars) - 1;
+            $escaped   = '';
+            foreach ($chars as $i => $ch) {
+                $escaped .= preg_quote($ch, '/');
+                // Only allow tag gaps BETWEEN characters, never after the final character
+                if ($i < $lastIndex) {
+                    $escaped .= '(?:\s*|<[^>]+>)*';
+                }
+            }
+            $patterns[] = $escaped;
         }
 
-        // 2. Fix Checkbox Font Size (normalize tiny subscript font to standard 10.5pt)
-        $xml = preg_replace_callback(
-            '/<w:r\b[^>]*>(?:(?!<\/w:r>).)*?(?:\$?\s*\{\s*[mf]\s*\}|\{\{\s*SEX_[MF]\s*\}\}|\$?\s*\{\s*ms_[smwd]\s*\})(?:(?!<\/w:r>).)*?<\/w:r>/su',
-            function ($m) {
-                $run = $m[0];
-                $run = preg_replace('/<w:vertAlign\s+w:val="(?:subscript|superscript)"\s*\/>/i', '', $run);
-                $run = preg_replace('/<w:sz\s+w:val="[0-9]+"\s*\/>/i', '<w:sz w:val="21"/>', $run);
-                $run = preg_replace('/<w:szCs\s+w:val="[0-9]+"\s*\/>/i', '<w:szCs w:val="21"/>', $run);
-                return $run;
-            },
-            $xml
-        ) ?? $xml;
+        return '/(?:' . implode('|', $patterns) . ')/iu';
+    }
 
-        // 3. Birthplace handling
-        $city     = $map['CITY'] ?? $map['PBIRTHDATE'] ?? '';
-        $province = $map['PROVINCE'] ?? $map['PPROVINCE'] ?? '';
-        $country  = $map['COUNTRY'] ?? $map['PCOUNTRY'] ?? 'PHILIPPINES';
+    /**
+     * Embed the X_box.png and box.png files into the DOCX zip archive.
+     */
+    private function injectCheckboxImages(ZipArchive $zip): void
+    {
+        $checkedPath = resource_path('templates/pictures/X_box.png');
+        if (! file_exists($checkedPath)) {
+            $checkedPath = resource_path('templates/pictures/x_box.png');
+        }
 
-        $xml = preg_replace_callback(
-            '/\{\{\s*P_BIRTHDATE\s*\}\}\s*,\s*_{2,}\s*,\s*Philippines/iu',
-            fn() => htmlspecialchars("{$city} , {$province} , {$country}", ENT_XML1 | ENT_QUOTES, 'UTF-8'),
-            $xml
-        ) ?? $xml;
+        $uncheckedPath = resource_path('templates/pictures/box.png');
 
-        $xml = preg_replace_callback('/\{\{\s*(?:CITY|P_CITY)\s*\}\}\s*(?:_{2,})?/iu', fn() => htmlspecialchars($city, ENT_XML1 | ENT_QUOTES, 'UTF-8'), $xml) ?? $xml;
-        $xml = preg_replace_callback('/\{\{\s*(?:PROVINCE|P_PROVINCE)\s*\}\}\s*(?:_{2,})?/iu', fn() => htmlspecialchars($province, ENT_XML1 | ENT_QUOTES, 'UTF-8'), $xml) ?? $xml;
-        $xml = preg_replace_callback('/\{\{\s*(?:COUNTRY|P_COUNTRY)\s*\}?\}/iu', fn() => htmlspecialchars($country, ENT_XML1 | ENT_QUOTES, 'UTF-8'), $xml) ?? $xml;
+        if (! file_exists($checkedPath) || ! file_exists($uncheckedPath)) {
+            Log::warning('[VISA] Checkbox PNG files missing in: ' . resource_path('templates/pictures'));
+            return;
+        }
 
-        // 4. Safe substitutions using callbacks (prevents regex backreference injection)
+        $checkedBytes = file_get_contents($checkedPath);
+        $uncheckedBytes = file_get_contents($uncheckedPath);
+
+        // 1. Add PNG binaries to word/media/
+        $zip->addFromString('word/media/X_box.png', $checkedBytes);
+        $zip->addFromString('word/media/box.png', $uncheckedBytes);
+
+        // 2. Register relationships in word/_rels/document.xml.rels
+        $relsXml = $zip->getFromName('word/_rels/document.xml.rels');
+        if ($relsXml !== false) {
+            if (! str_contains($relsXml, 'Id="rIdBoxChecked"')) {
+                $relChecked = '<Relationship Id="rIdBoxChecked" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/X_box.png"/>';
+                $relsXml = str_replace('</Relationships>', $relChecked . '</Relationships>', $relsXml);
+            }
+            if (! str_contains($relsXml, 'Id="rIdBoxUnchecked"')) {
+                $relUnchecked = '<Relationship Id="rIdBoxUnchecked" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/box.png"/>';
+                $relsXml = str_replace('</Relationships>', $relUnchecked . '</Relationships>', $relsXml);
+            }
+            $zip->addFromString('word/_rels/document.xml.rels', $relsXml);
+        }
+
+        // 3. Register PNG in [Content_Types].xml
+        $contentTypes = $zip->getFromName('[Content_Types].xml');
+        if ($contentTypes !== false && ! str_contains($contentTypes, 'Extension="png"')) {
+            $pngType = '<Default Extension="png" ContentType="image/png"/>';
+            $contentTypes = str_replace('</Types>', $pngType . '</Types>', $contentTypes);
+            $zip->addFromString('[Content_Types].xml', $contentTypes);
+        }
+    }
+
+    /**
+     * Generate OpenXML DrawingML for exact 0.17 inch (155,448 EMUs) image.
+     */
+    private function makeBoxImageXml(bool $isChecked): string
+    {
+        static $imgSeq = 2000;
+        $imgSeq++;
+        $rId = $isChecked ? 'rIdBoxChecked' : 'rIdBoxUnchecked';
+        $docPrId = $imgSeq;
+
+
+        // 0.17 inch = 155,448 EMUs (914,400 EMUs / inch * 0.17)
+        $cx = 155448;
+        $cy = 155448;
+
+        return '</w:t></w:r>'
+            . '<w:r>'
+            . '<w:rPr><w:noProof/></w:rPr>'
+            . '<w:drawing>'
+            . '<wp:inline distT="0" distB="0" distL="0" distR="0" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing">'
+            . '<wp:extent cx="' . $cx . '" cy="' . $cy . '"/>'
+            . '<wp:effectExtent l="0" t="0" r="0" b="0"/>'
+            . '<wp:docPr id="' . $docPrId . '" name="Box_' . $docPrId . '"/>'
+            . '<wp:cNvGraphicFramePr>'
+            . '<a:graphicFrameLocks xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" noChangeAspect="1"/>'
+            . '</wp:cNvGraphicFramePr>'
+            . '<a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">'
+            . '<a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">'
+            . '<pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">'
+            . '<pic:nvPicPr>'
+            . '<pic:cNvPr id="' . $docPrId . '" name="Checkbox' . $docPrId . '.png"/>'
+            . '<pic:cNvPicPr/>'
+            . '</pic:nvPicPr>'
+            . '<pic:blipFill xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+            . '<a:blip r:embed="' . $rId . '"/>'
+            . '<a:stretch><a:fillRect/></a:stretch>'
+            . '</pic:blipFill>'
+            . '<pic:spPr>'
+            . '<a:xfrm><a:off x="0" y="0"/><a:ext cx="' . $cx . '" cy="' . $cy . '"/></a:xfrm>'
+            . '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>'
+            . '</pic:spPr>'
+            . '</pic:pic>'
+            . '</a:graphicData>'
+            . '</a:graphic>'
+            . '</wp:inline>'
+            . '</w:drawing>'
+            . '</w:r>'
+            . '<w:r><w:t xml:space="preserve"> ';
+    }
+
+    /**
+     * XML-tag-aware cleaner to eliminate orphan commas in "Place of birth".
+     */
+    private function cleanOrphanCommas(string $xml): string
+    {
+        $tagGap = '(?:\s*|<[^>]+>)*';
+
+        // 1. Remove commas immediately following "Place of birth" across runs
+        for ($i = 0; $i < 5; $i++) {
+            $cleaned = preg_replace('/(Place\s+of\s+birth' . $tagGap . ')\s*,\s*/iu', '$1 ', $xml);
+            if ($cleaned === null || $cleaned === $xml) {
+                break;
+            }
+            $xml = $cleaned;
+        }
+
+        // 2. Collapse double or multiple consecutive commas separated by tags
+        for ($i = 0; $i < 5; $i++) {
+            $cleaned = preg_replace('/(,\s*' . $tagGap . ')\s*,\s*/u', '$1', $xml);
+            if ($cleaned === null || $cleaned === $xml) {
+                break;
+            }
+            $xml = $cleaned;
+        }
+
+        return $xml;
+    }
+
+    private function processDocumentXml(string $xml, array $map): string
+    {
+        // 1. Ensure all text runs preserve whitespace
+        $xml = preg_replace('/<w:t(?=[\s>])(?![^>]*xml:space=)/i', '<w:t xml:space="preserve"', $xml) ?? $xml;
+
+        // 2. Remove spellcheck errors and position distortions
+        $xml = preg_replace('/<w:proofErr\b[^>]*\/>/i', '', $xml) ?? $xml;
+        $xml = preg_replace('/<w:noProof\b[^>]*\/>/i', '', $xml) ?? $xml;
+        $xml = preg_replace('/<w:smartTag\b[^>]*>(.*?)<\/w:smartTag>/is', '$1', $xml) ?? $xml;
+        $xml = preg_replace('/<w:vertAlign\s+w:val="(?:subscript|superscript)"\s*\/>/i', '', $xml) ?? $xml;
+
+        // 3. Auto-heal any template typos from editing (e.g. "Male{m}", "{mWidowed", "{w", "{D")
+        $xml = preg_replace('/([a-zA-Z:])\{m\}/iu', '$1 {m}', $xml) ?? $xml;
+        $xml = preg_replace('/\{m(?=Widowed)/iu', '{md} ', $xml) ?? $xml;
+        $xml = preg_replace('/\{w(?=\s*Divorced)/iu', '{wd} ', $xml) ?? $xml;
+        $xml = preg_replace('/\{D(?=[\s<]|$)/u', '{D} ', $xml) ?? $xml;
+
+        // 4. Resolve components
+        $city     = trim($map['CITY'] ?? $map['PBIRTHDATE'] ?? '');
+        $province = trim($map['PROVINCE'] ?? $map['PPROVINCE'] ?? '');
+        $country  = trim($map['COUNTRY'] ?? $map['PCOUNTRY'] ?? 'Philippines');
+
+        $rawBirth = trim($map['BIRTHDATE'] ?? '');
+        $birthDateVal = $rawBirth !== '' ? (' ' . $rawBirth . ' ') : '          ';
+
+        $rawIssue = trim($map['DATEISSUE'] ?? '');
+        $dateIssueVal = $rawIssue !== '' ? (' ' . $rawIssue) : '          ';
+
+        $rawExpiry = trim($map['DATEEXPIRY'] ?? '');
+        $dateExpiryVal = $rawExpiry !== '' ? (' ' . $rawExpiry) : '';
+
+        $rawArrival = trim($map['DATEARRIVAL'] ?? '');
+        $dateArrivalVal = $rawArrival !== '' ? (' ' . $rawArrival) : '';
+
+        $addressVal = trim($map['ADDRESS'] ?? '');
+
+        // 5. Replace text placeholders
         $replacements = [
             // Surname
-            '/\{\{\s*L\s*_?\s*N\s*A\s*M\s*E\s*\}\}|\$\{\s*L_NAME\s*\}|\{\{\s*SURNAME\s*\}\}/i'
-                => $map['LNAME'] ?? '',
+            $this->makeXmlTagTolerantPattern(
+                '{{L_NAME}}',
+                '{{L _ N A M E}}',
+                '{{L _ NAME}}',
+                '{{ L _ N A M E }}',
+                '${L_NAME}',
+                '{{SURNAME}}',
+                '{{LAST_NAME}}',
+                '{{LASTNAME}}',
+                '{ { L _ N A M E } }',
+                '{ { L_NAME } }',
+                '[L_NAME]',
+                '[SURNAME]'
+            ) => ' ' . ($map['LNAME'] ?? ''),
 
-            // Given / Middle Name
-            '/\{\{\s*M\s*_?\s*N\s*A\s*M\s*E\s*\}\}|\$\{\s*M_NAME\s*\}|\{\{\s*GIVEN_NAMES?\s*\}\}/i'
-                => $map['MNAME'] ?? '',
+            // Given & Middle Names
+            $this->makeXmlTagTolerantPattern(
+                '{{M_NAME}}',
+                '{{M _ N A M E}}',
+                '{{M _ NAME}}',
+                '{{ M_NAME }}',
+                '${M_NAME}',
+                '{{GIVEN_NAME}}',
+                '{{GIVEN_NAMES}}',
+                '{{FIRST_NAME}}',
+                '{ { M _ N A M E } }',
+                '{ { M_NAME } }',
+                '[M_NAME]'
+            ) => ' ' . ($map['MNAME'] ?? ''),
 
-            // Date of birth (handles both {{BIRTHDATE} and {{BIRTHDATE}})
-            '/\{\{\s*(?:BIRTHDATE|DOB|DATE_OF_BIRTH)\s*\}?\}/i'
-                => $map['BIRTHDATE'] ?? '',
+            // Date of birth
+            $this->makeXmlTagTolerantPattern(
+                '{{BIRTHDATE}}',
+                '{{ BIRTHDATE }}',
+                '{{BIRTH_DATE}}',
+                '{{ BIRTH_DATE }}',
+                '{{DATE_OF_BIRTH}}',
+                '{{ DATE_OF_BIRTH }}',
+                '{{DOB}}',
+                '{{ DOB }}',
+                '{{DATEOFBIRTH}}',
+                '${DOB}',
+                '${BIRTHDATE}',
+                '{{B_DATE}}',
+                '{{ B_DATE }}',
+                '{{BDAY}}',
+                '{{ BDAY }}',
+                '{{B_DAY}}',
+                '{ { B I R T H D A T E } }',
+                '{ { B I R T H _ D A T E } }',
+                '[BIRTHDATE]',
+                '[DOB]',
+                '{BIRTHDATE}'
+            ) => $birthDateVal,
 
-            // Passport Number
-            '/\{\{\s*PASSPORT\s*_?\s*NO(?:_?NUMBER)?\s*\}?\}|\$\{\s*PASSPORT_NUMBER\s*\}|\{\{\s*PASSPORT\s+NUMBER\s*\}?\}|\{\s*\{\s*P\s*A\s*S\s*S\s*P\s*O\s*R\s*T\s*_?\s*N\s*U\s*M\s*B\s*E\s*R\s*\}\s*\}|\{\{\s*PASSPORT_NUMBER\s*\}?\}/i'
-                => $map['PASSPORTNUMBER'] ?? '',
+            // Place of birth components
+            $this->makeXmlTagTolerantPattern(
+                '{{CITY}}',
+                '{{P_CITY}}',
+                '{{ CITY }}',
+                '{{ P_CITY }}',
+                '{ { C I T Y } }',
+                '{ { P _ C I T Y } }',
+                '{{POB_CITY}}',
+                '[CITY]'
+            ) => $city !== '' ? (' ' . $city) : '',
 
-            // Passport Place of Issue
-            '/\{\{\s*(?:PASSPORT_ISSUING_OFFICES?|PLACE_OF_ISSUE)\s*\}?\}/i'
-                => $map['PASSPORTISSUINGOFFICES'] ?? '',
+            $this->makeXmlTagTolerantPattern(
+                '{{PROVINCE}}',
+                '{{P_PROVINCE}}',
+                '{{ PROVINCE }}',
+                '{{ P_PROVINCE }}',
+                '{ { P R O V I N C E } }',
+                '{{ P R O V I N C E }}',
+                '[PROVINCE]'
+            ) => $province !== '' ? (' ' . $province) : '',
 
-            // Issuing Authority (DFA)
-            '/\{\{\s*(?:ISSUING|ISSUING_AUTHORITY)\s*\}?\}/i'
-                => $map['ISSUING'] ?? 'DFA',
+            $this->makeXmlTagTolerantPattern(
+                '{{COUNTRY}}',
+                '{{P_COUNTRY}}',
+                '{{ COUNTRY }}',
+                '{{ P_COUNTRY }}',
+                '{ { C O U N T R Y } }',
+                '[COUNTRY]'
+            ) => ' ' . ($country ?: 'Philippines'),
 
-            // Dates of Issue & Expiry
-            '/\{\{\s*(?:DATE\s+ISSUE|DATE_ISSUE|PASSPORT_ISSUE_DATE)\s*\}?\}/i'
-                => $map['DATEISSUE'] ?? '',
-            '/\{\{\s*(?:DATE\s+EXPIRY|DATE_EXPIRY|PASSPORT_EXPIRY_DATE)\s*\}?\}/i'
-                => $map['DATEEXPIRY'] ?? '',
+            // Gender tokens
+            $this->makeXmlTagTolerantPattern(
+                '[m]',
+                '[M]',
+                '{m}',
+                '{M}',
+                '[ m ]',
+                '[ M ]',
+                '{ m }',
+                '{ M }',
+                '${m}',
+                '${ m }',
+                '$m',
+                '$M',
+                '{{m}}',
+                '{{M}}',
+                '{{SEX_M}}',
+                '{{ SEX_M }}',
+                '{{SEXM}}',
+                '[SEX_M]',
+                '[SEX M]'
+            ) => '___BOX_SEXM___',
+
+            $this->makeXmlTagTolerantPattern(
+                '[f]',
+                '[F]',
+                '{f}',
+                '{F}',
+                '[ f ]',
+                '[ F ]',
+                '{ f }',
+                '{ F }',
+                '${f}',
+                '${ f }',
+                '$f',
+                '$F',
+                '{{f}}',
+                '{{F}}',
+                '{{SEX_F}}',
+                '{{ SEX_F }}',
+                '{{SEXF}}',
+                '[SEX_F]',
+                '[SEX F]'
+            ) => '___BOX_SEXF___',
+
+            // Marital status tokens
+            $this->makeXmlTagTolerantPattern(
+                '[s]',
+                '[S]',
+                '{s}',
+                '{S}',
+                '[ s ]',
+                '[ S ]',
+                '{ s }',
+                '{ S }',
+                '{{MS_SINGLE}}',
+                '{{ MS_SINGLE }}',
+                '{{MSSINGLE}}',
+                '[SINGLE]'
+            ) => '___BOX_MSSINGLE___',
+
+            $this->makeXmlTagTolerantPattern(
+                '[md]',
+                '[MD]',
+                '{md}',
+                '{MD}',
+                '[ md ]',
+                '[ MD ]',
+                '{ md }',
+                '{ MD }',
+                '{{MS_MARRIED}}',
+                '{{ MS_MARRIED }}',
+                '{{MSMARRIED}}',
+                '[MARRIED]'
+            ) => '___BOX_MSMARRIED___',
+
+            $this->makeXmlTagTolerantPattern(
+                '[wd]',
+                '[WD]',
+                '{wd}',
+                '{WD}',
+                '[ wd ]',
+                '[ WD ]',
+                '{ wd }',
+                '{ WD }',
+                '{{MS_WIDOWED}}',
+                '{{ MS_WIDOWED }}',
+                '{{MSWIDOWED}}',
+                '[WIDOWED]'
+            ) => '___BOX_MSWIDOWED___',
+
+            $this->makeXmlTagTolerantPattern(
+                '[D]',
+                '[d]',
+                '{D}',
+                '{d}',
+                '[ D ]',
+                '[ d ]',
+                '{ D }',
+                '{ d }',
+                '{{MS_DIVORCED}}',
+                '{{ MS_DIVORCED }}',
+                '{{MSDIVORCED}}',
+                '[DIVORCED]'
+            ) => '___BOX_MSDIVORCED___',
 
             // Nationality
-            '/\{\{\s*(?:NATIONALITY|CITIZENSHIP)\s*\}?\}/i'
-                => $map['NATIONALITY'] ?? 'FILIPINO',
+            $this->makeXmlTagTolerantPattern(
+                '{{NATIONALITY}}',
+                '{{ NATIONALITY }}',
+                '{{CITIZENSHIP}}',
+                '${NATIONALITY}',
+                '{ { N A T I O N A L I T Y } }',
+                '[NATIONALITY]'
+            ) => ' ' . ($map['NATIONALITY'] ?? 'Filipino'),
 
-            // Gender / Sex Checkboxes
-            '/\$?\s*\{\s*m\s*\}|\{\{\s*m\s*\}\}|\{\{\s*SEX_M\s*\}\}/i'
-                => $map['SEXM'] ?? $map['M'] ?? '☐',
-            '/\$?\s*\{\s*f\s*\}|\{\{\s*f\s*\}\}|\{\{\s*SEX_F\s*\}\}/i'
-                => $map['SEXF'] ?? $map['F'] ?? '☐',
+            // Passport Number
+            $this->makeXmlTagTolerantPattern(
+                '{{PASSPORT_NUMBER}}',
+                '{{ PASSPORT_NUMBER }}',
+                '{{PASSPORT _ NUMBER}}',
+                '{{PASSPORT_NO}}',
+                '${PASSPORT_NUMBER}',
+                '{{PASSPORT NUMBER}}',
+                '{ { P A S S P O R T _ N U M B E R } }',
+                '[PASSPORT_NUMBER]',
+                '[PASSPORT_NO]'
+            ) => ' ' . ($map['PASSPORTNUMBER'] ?? ''),
 
-            // Marital Status Checkboxes
-            '/(?:\$|s)?\s*\{\s*ms_s\s*\}|\{\{\s*MS_SINGLE\s*\}\}/i'
-                => $map['MSSINGLE'] ?? '☐',
-            '/(?:\$|s)?\s*\{\s*ms_m\s*\}|\{\{\s*MS_MARRIED\s*\}\}/i'
-                => $map['MSMARRIED'] ?? '☐',
-            '/(?:\$|s)?\s*\{\s*ms_w\s*\}|\{\{\s*MS_WIDOWED\s*\}\}/i'
-                => $map['MSWIDOWED'] ?? '☐',
-            '/(?:\$|s)?\s*\{\s*ms_d\s*\}|\{\{\s*MS_DIVORCED\s*\}\}/i'
-                => $map['MSDIVORCED'] ?? '☐',
+            // Passport Place of Issue
+            $this->makeXmlTagTolerantPattern(
+                '{{PLACE_ISSUE}}',
+                '{{ PLACE_ISSUE }}',
+                '{{PLACE ISSUE}}',
+                '{{ PLACE ISSUE }}',
+                '{{PLACE_OF_ISSUE}}',
+                '{{ PLACE_OF_ISSUE }}',
+                '{{PASSPORT_ISSUING_OFFICES}}',
+                '{{ PASSPORT_ISSUING_OFFICES }}',
+                '{{PASSPORT_ISSUING_OFFICE}}',
+                '${PASSPORT_ISSUING_OFFICE}',
+                '{ { P L A C E _ I S S U E } }',
+                '{ { P L A C E   I S S U E } }',
+                '{ { P A S S P O R T _ I S S U I N G _ O F F I C E S } }',
+                '[PLACE_ISSUE]',
+                '[PLACE ISSUE]',
+                '[PASSPORT_ISSUING_OFFICES]'
+            ) => ' ' . ($map['PASSPORTISSUINGOFFICES'] ?? ''),
 
-            // Port of Entry (Default: Narita)
-            '/\{\{\s*(?:PORT|PORT_OF_ENTRY|PORT_ENTRY)\s*\}?\}/i'
-                => $map['PORT'] ?? 'Narita',
+            // Issuing Authority
+            $this->makeXmlTagTolerantPattern(
+                '{{ISSUING}}',
+                '{{ ISSUING }}',
+                '{{ISSUING_AUTHORITY}}',
+                '${ISSUING}',
+                '[ISSUING]'
+            ) => ' ' . ($map['ISSUING'] ?? 'DFA'),
 
-            // Date of Arrival in Japan (Nullable)
-            '/\{\{\s*(?:DATE_ARRIVAL|ARRIVAL_DATE|DATE_OF_ARRIVAL)\s*\}?\}/i'
-                => $map['DATEARRIVAL'] ?? '',
+            // Dates
+            $this->makeXmlTagTolerantPattern(
+                '{{DATE_ISSUE}}',
+                '{{ DATE_ISSUE }}',
+                '{{DATE_OF_ISSUE}}',
+                '{{DATE ISSUE}}',
+                '{{PASSPORT_ISSUE_DATE}}',
+                '${DATE_ISSUE}',
+                '[DATE_ISSUE]'
+            ) => $dateIssueVal,
 
-            // Residential Address
-            '/\{\{\s*(?:ADDRESS|CURRENT_ADDRESS|RESIDENTIAL_ADDRESS)\s*\}?\}/i'
-                => $map['ADDRESS'] ?? '',
+            $this->makeXmlTagTolerantPattern(
+                '{{DATE_EXPIRY}}',
+                '{{ DATE_EXPIRY }}',
+                '{{DATE_OF_EXPIRY}}',
+                '{{DATE EXPIRY}}',
+                '{{PASSPORT_EXPIRY_DATE}}',
+                '${DATE_EXPIRY}',
+                '[DATE_EXPIRY]'
+            ) => $dateExpiryVal,
 
-            // Mobile / Contact Number
-            '/\{\{\s*(?:CONTACT_N|CONTACT_NO|MOBILE_NO|MOBILE|PHONE|CONTACT_NUMBER)\s*\}?\}/i'
-                => $map['CONTACTN'] ?? '',
+            // Port & Arrival
+            $this->makeXmlTagTolerantPattern(
+                '{{PORT}}',
+                '{{ PORT }}',
+                '{{PORT_OF_ENTRY}}',
+                '${PORT}',
+                '[PORT]'
+            ) => ' ' . ($map['PORT'] ?? 'Narita'),
+
+            $this->makeXmlTagTolerantPattern(
+                '{{DATE_ARRIVAL}}',
+                '{{ DATE_ARRIVAL }}',
+                '{{ARRIVAL_DATE}}',
+                '${DATE_ARRIVAL}',
+                '[DATE_ARRIVAL]'
+            ) => $dateArrivalVal,
+
+            // Address
+            $this->makeXmlTagTolerantPattern(
+                '{{ADDRESS}}',
+                '{{ ADDRESS }}',
+                '{{CURRENT_ADDRESS}}',
+                '{ { A D D R E S S } }',
+                '{{PRESENT_ADDRESS}}'
+            ) => $addressVal !== '' ? (' ' . $addressVal) : '',
+
+            // Contact Number
+            $this->makeXmlTagTolerantPattern(
+                '{{CONTACT_N}}',
+                '{{ CONTACT_N }}',
+                '{{CONTACT_NO}}',
+                '{{MOBILE_NO}}',
+                '{{MOBILE}}',
+                '{{PHONE}}',
+                '${CONTACT_N}',
+                '[CONTACT_N]'
+            ) => ' ' . ($map['CONTACTN'] ?? ''),
         ];
 
         foreach ($replacements as $pattern => $val) {
             $escapedVal = htmlspecialchars((string) $val, ENT_XML1 | ENT_QUOTES, 'UTF-8');
-            $xml = preg_replace_callback($pattern, fn() => $escapedVal, $xml) ?? $xml;
+            $xml = preg_replace_callback($pattern, static fn() => $escapedVal, $xml) ?? $xml;
         }
+
+        // 6. Checkbox checked states
+        $isMaleChecked = in_array(trim((string)($map['SEXM'] ?? '')), ['☒', 'X', 'x', '1', 'true'], true);
+        $isFemaleChecked = in_array(trim((string)($map['SEXF'] ?? '')), ['☒', 'X', 'x', '1', 'true'], true);
+
+        $isSingleChecked = in_array(trim((string)($map['MSSINGLE'] ?? '')), ['☒', 'X', 'x', '1', 'true'], true);
+        $isMarriedChecked = in_array(trim((string)($map['MSMARRIED'] ?? '')), ['☒', 'X', 'x', '1', 'true'], true);
+        $isWidowedChecked = in_array(trim((string)($map['MSWIDOWED'] ?? '')), ['☒', 'X', 'x', '1', 'true'], true);
+        $isDivorcedChecked = in_array(trim((string)($map['MSDIVORCED'] ?? '')), ['☒', 'X', 'x', '1', 'true'], true);
+
+        // Fallback default to Single if none are checked
+        if (! $isSingleChecked && ! $isMarriedChecked && ! $isWidowedChecked && ! $isDivorcedChecked) {
+            $isSingleChecked = true;
+        }
+
+        // 7. Inject the exact X_box.png or box.png images (0.15" square)
+        $xml = str_replace(
+            [
+                '___BOX_SEXM___',
+                '___BOX_SEXF___',
+                '___BOX_MSSINGLE___',
+                '___BOX_MSMARRIED___',
+                '___BOX_MSWIDOWED___',
+                '___BOX_MSDIVORCED___',
+            ],
+            [
+                $this->makeBoxImageXml($isMaleChecked),
+                $this->makeBoxImageXml($isFemaleChecked),
+                $this->makeBoxImageXml($isSingleChecked),
+                $this->makeBoxImageXml($isMarriedChecked),
+                $this->makeBoxImageXml($isWidowedChecked),
+                $this->makeBoxImageXml($isDivorcedChecked),
+            ],
+            $xml
+        );
+
+        // 8. Clean up orphan commas caused by empty birthplace city/province across runs
+        $xml = $this->cleanOrphanCommas($xml);
 
         return $xml;
     }
@@ -290,6 +723,9 @@ class VisaGeneratorService
         if ($zip->open($docxPath) !== true) {
             throw new RuntimeException("Cannot open DOCX archive: {$docxPath}");
         }
+
+        // Inject the X_box.png and box.png images and relationships
+        $this->injectCheckboxImages($zip);
 
         for ($i = 0; $i < $zip->numFiles; $i++) {
             $name = (string) $zip->getNameIndex($i);
@@ -304,26 +740,34 @@ class VisaGeneratorService
 
             $newXml = $this->processDocumentXml($xml, $map);
 
+            // Validate XML structure
+            libxml_use_internal_errors(true);
+            $dom = new DOMDocument();
+            if (! $dom->loadXML($newXml)) {
+                Log::warning('[VISA] Document XML validation warning in ' . $name . '. Reverting to safe XML.');
+                libxml_clear_errors();
+                continue;
+            }
+            libxml_clear_errors();
+
             if ($newXml !== $xml) {
                 $zip->addFromString($name, $newXml);
             }
         }
+
         $zip->close();
     }
 
-    /**
-     * Generate document from Applicant, ApplicantInternship, or ID.
-     */
     public function generate(Applicant|ApplicantInternship|int $target, ?GenerateVisaDTO $dto = null): ApplicantDocument|InternshipDocument
     {
         if ($target instanceof Applicant) {
-            $applicant = $target;
+            $applicant  = $target;
             $internship = $applicant->internships()->latest('id')->first();
         } elseif ($target instanceof ApplicantInternship) {
             $internship = $target;
-            $applicant = $internship->applicant ?? Applicant::find($internship->applicant_id);
+            $applicant  = $internship->applicant ?? Applicant::find($internship->applicant_id);
         } else {
-            $applicant = Applicant::findOrFail($target);
+            $applicant  = Applicant::findOrFail($target);
             $internship = $applicant->internships()->latest('id')->first();
         }
 
@@ -331,7 +775,7 @@ class VisaGeneratorService
             throw new RuntimeException('Applicant not found for Visa generation.');
         }
 
-        $payload = $this->resolver->resolve($applicant, $dto);
+        $payload      = $this->resolver->resolve($applicant, $dto);
         $templatePath = $this->resolveTemplatePath();
 
         $workFile = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'visa_' . uniqid('', true) . '.docx';
@@ -343,7 +787,6 @@ class VisaGeneratorService
         try {
             $this->fillTemplate($workFile, $payload);
 
-            // Format Title: LASTNAME_FIRSTNAME_VISA.docx
             $lastName  = strtoupper(trim(preg_replace('/[^A-Za-z0-9]+/', '_', (string) ($applicant->last_name ?? ''))));
             $firstName = strtoupper(trim(preg_replace('/[^A-Za-z0-9]+/', '_', (string) ($applicant->first_name ?? ''))));
             $nameTitle = trim("{$lastName}_{$firstName}", '_') ?: ('APPLICANT_' . $applicant->id);
@@ -367,10 +810,11 @@ class VisaGeneratorService
             $applicantDoc = $this->syncToApplicantDocument($applicant->id, $storagePath, $displayFileName, $dto?->generatedBy);
 
             if ($internship && $internship->exists && ! empty($internship->id)) {
+                $count = InternshipDocument::where('document_type', 'visa_application')->count() + 1;
                 $internDoc = InternshipDocument::create([
                     'applicant_internship_id' => $internship->id,
                     'document_type'           => 'visa_application',
-                    'document_no'             => sprintf('VISA-%s-%05d', now()->format('Y'), InternshipDocument::where('document_type', 'visa_application')->count() + 1),
+                    'document_no'             => sprintf('VISA-%s-%05d', now()->format('Y'), $count),
                     'file_path'               => $storagePath,
                     'status'                  => 'generated',
                     'generated_by'            => $dto?->generatedBy,
@@ -399,7 +843,9 @@ class VisaGeneratorService
             ]);
             throw new RuntimeException('Visa DOCX generation failed: ' . $e->getMessage(), 0, $e);
         } finally {
-            @unlink($workFile);
+            if (file_exists($workFile)) {
+                @unlink($workFile);
+            }
         }
     }
 

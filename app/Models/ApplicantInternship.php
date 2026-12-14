@@ -34,6 +34,8 @@ class ApplicantInternship extends Model
     protected $fillable = [
         'applicant_id',
         'batch_id',
+        'port_of_entry',
+        'arrival_date',
         'internship_program_id',
         'program_type',
         'status',
@@ -67,6 +69,7 @@ class ApplicantInternship extends Model
         'is_current'            => 'boolean',
         'contract_years'        => 'integer',
         'stipend_amount'        => 'integer',
+        'arrival_date'           => 'date',
         'meal_allowance_amount' => 'integer',
         'agreement_date'        => 'date',
         'contract_start'        => 'date',

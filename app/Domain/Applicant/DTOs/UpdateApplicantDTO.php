@@ -46,7 +46,8 @@ final readonly class UpdateApplicantDTO
         // ── Passport / IDs ────────────────────────────────────────────
         public ?string $passportNumber          = null,
         public ?string $passportExpiry          = null,
-        public ?int    $passportIssuingOfficeId = null, // Added Property
+        public ?string $passportIssueDate       = null, 
+        public ?int    $passportIssuingOfficeId = null,
         public ?string $sssNumber               = null,
         public ?string $tinNumber               = null,
         public ?string $philhealthNumber        = null,

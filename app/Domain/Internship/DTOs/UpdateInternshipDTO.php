@@ -9,6 +9,8 @@ final readonly class UpdateInternshipDTO
         public ?int    $internshipProgramId = null,
         public ?string $programType = null,
         public ?string $status = null,
+        public ?string $portOfEntry = null,
+        public ?string $arrivalDate = null,
         public ?int    $dispatchingCompanyId = null,
         public ?int    $acceptingCompanyId = null,
         public ?int    $receivingCompanyId = null,

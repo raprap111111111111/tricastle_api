@@ -42,6 +42,8 @@ class PublicRegisterApplicantDTO
         // Passport & IDs
         public ?string $passportNumber = null,
         public ?string $passportExpiry = null,
+        public ?string $passportIssueDate = null,
+        public ?int $passportIssuingOfficeId = null,
         public ?string $sssNumber = null,
         public ?string $tinNumber = null,
         public ?string $philhealthNumber = null,
@@ -130,6 +132,8 @@ class PublicRegisterApplicantDTO
 
             passportNumber: $v['passport_number'] ?? null,
             passportExpiry: $v['passport_expiry'] ?? null,
+            passportIssueDate: $v['passport_issue_date'] ?? null,
+            passportIssuingOfficeId: isset($v['passport_issuing_office_id']) ? (int) $v['passport_issuing_office_id'] : null,
             sssNumber: $v['sss_number'] ?? null,
             tinNumber: $v['tin_number'] ?? null,
             philhealthNumber: $v['philhealth_number'] ?? null,

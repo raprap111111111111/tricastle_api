@@ -48,6 +48,7 @@ final readonly class CreateApplicantDTO
         // ── Passport / IDs ────────────────────────────────────────────────
         public ?string $passportNumber          = null,
         public ?string $passportExpiry          = null,
+        public ?string $passportIssueDate       = null, // Added Property
         public ?int    $passportIssuingOfficeId = null, // Added Property
         public ?string $sssNumber               = null,
         public ?string $tinNumber               = null,

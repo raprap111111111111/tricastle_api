@@ -60,7 +60,9 @@ class UpdateApplicantRequest extends FormRequest
 
             // ── Passport / IDs ────────────────────────────────────────────
             'passport_number'  => ['sometimes', 'nullable', 'string', 'max:50'],
+            'passport_issuing_office_id' => ['sometimes', 'nullable', 'integer', 'exists:passport_issuing_offices,id'],
             'passport_expiry'  => ['sometimes', 'nullable', 'date'],
+            'passport_issue_date' => ['sometimes', 'nullable', 'date'],
             'sss_number'       => ['sometimes', 'nullable', 'string', 'max:50'],
             'tin_number'       => ['sometimes', 'nullable', 'string', 'max:50'],
             'philhealth_number' => ['sometimes', 'nullable', 'string', 'max:50'],

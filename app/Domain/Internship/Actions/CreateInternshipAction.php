@@ -26,6 +26,7 @@ class CreateInternshipAction
             $passportData = array_filter([
                 'passport_number'            => $dto->passportNumber,
                 'passport_issuing_office_id' => $dto->passportIssuingOfficeId,
+                'passport_expiry'            => $dto->passportExpiry,
                 'passport_issue_date'        => $dto->passportIssueDate,
             ], fn ($val) => ! is_null($val));
 
@@ -62,6 +63,8 @@ class CreateInternshipAction
                 'program_type'           => $dto->programType,
                 'status'                 => InternshipStatus::Active,
                 'is_current'             => true,
+                'port_of_entry'          => $dto->portOfEntry ?? 'Narita',
+                'arrival_date'           => $dto->arrivalDate,
                 'dispatching_company_id' => $dto->dispatchingCompanyId ?? $program?->dispatching_company_id,
                 'accepting_company_id'   => $dto->acceptingCompanyId ?? $program?->accepting_company_id,
                 'receiving_company_id'   => $dto->receivingCompanyId ?? $program?->default_receiving_company_id,
