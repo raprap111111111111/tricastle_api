@@ -11,7 +11,9 @@ use App\Http\Controllers\Controller;
 use App\Http\Requests\v1\Visa\BulkGenerateVisaRequest;
 use App\Http\Requests\v1\Visa\GenerateVisaRequest;
 use App\Models\Applicant;
+use App\Models\ApplicantDocument;
 use App\Models\ApplicantInternship;
+use App\Models\InternshipDocument;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
@@ -44,7 +46,7 @@ class VisaApplicationController extends Controller
             }
 
             $dto      = VisaMapper::fromGenerateVisaRequest($request);
-            $document = $this->action->execute($applicantModel, $dto);
+            $document = $this->visaGenerator->generate($applicantModel, $dto);
 
             $last         = trim((string) preg_replace('/[^A-Za-z0-9]+/', '_', strtoupper($applicantModel->last_name ?? '')), '_');
             $first        = trim((string) preg_replace('/[^A-Za-z0-9]+/', '_', strtoupper($applicantModel->first_name ?? '')), '_');
@@ -53,7 +55,7 @@ class VisaApplicationController extends Controller
             $ext          = $format === 'pdf' ? 'pdf' : 'docx';
             $downloadName = "{$fileName}_VISA.{$ext}";
 
-            return $this->downloadDocument($document->file_path, $downloadName, $format);
+            return $this->downloadDocument($document, $downloadName, $format);
         } catch (Throwable $e) {
             Log::error('[VISA CONTROLLER] generateByApplicant failed: ' . $e->getMessage(), [
                 'applicant_id' => $applicant,
@@ -95,7 +97,7 @@ class VisaApplicationController extends Controller
             }
 
             $dto      = VisaMapper::fromGenerateVisaRequest($request);
-            $document = $this->action->execute($internshipModel, $dto);
+            $document = $this->visaGenerator->generate($internshipModel, $dto);
 
             $applicant    = $internshipModel->applicant;
             $last         = trim((string) preg_replace('/[^A-Za-z0-9]+/', '_', strtoupper($applicant?->last_name ?? '')), '_');
@@ -105,7 +107,7 @@ class VisaApplicationController extends Controller
             $ext          = $format === 'pdf' ? 'pdf' : 'docx';
             $downloadName = "{$fileName}_VISA.{$ext}";
 
-            return $this->downloadDocument($document->file_path, $downloadName, $format);
+            return $this->downloadDocument($document, $downloadName, $format);
         } catch (Throwable $e) {
             Log::error('[VISA CONTROLLER] generate failed: ' . $e->getMessage(), [
                 'internship_id' => $internship,
@@ -120,7 +122,7 @@ class VisaApplicationController extends Controller
     }
 
     /**
-     * Bulk Generate Visa Applications with ZIP archiving and DoS protection.
+     * Bulk Generate Visa Applications with ZIP archiving.
      * Endpoint: POST /api/v1/visa-applications/bulk-generate
      */
     public function bulkGenerate(BulkGenerateVisaRequest $request): Response|JsonResponse
@@ -153,7 +155,6 @@ class VisaApplicationController extends Controller
                 ], 422);
             }
 
-            // Eager-load relations to prevent N+1 queries during bulk generation
             $applicants = Applicant::with([
                 'passportIssuingOffice',
                 'internships' => static fn($q) => $q->latest('id'),
@@ -185,7 +186,7 @@ class VisaApplicationController extends Controller
                     $internship->setRelation('applicant', $applicant);
                 }
 
-                $document = $this->action->execute($internship, $dto);
+                $document = $this->visaGenerator->generate($internship, $dto);
 
                 $last     = trim((string) preg_replace('/[^A-Za-z0-9]+/', '_', strtoupper($applicant->last_name ?? '')), '_');
                 $first    = trim((string) preg_replace('/[^A-Za-z0-9]+/', '_', strtoupper($applicant->first_name ?? '')), '_');
@@ -198,14 +199,14 @@ class VisaApplicationController extends Controller
                 $usedNames[$name] = true;
 
                 $files[] = [
-                    'storage_path' => $document->file_path,
-                    'file_name'    => $name,
+                    'document'  => $document,
+                    'file_name' => $name,
                 ];
             }
 
-            // Single applicant: download Word file directly
+            // Single applicant: download directly
             if (count($files) === 1) {
-                return $this->downloadDocument($files[0]['storage_path'], $files[0]['file_name']);
+                return $this->downloadDocument($files[0]['document'], $files[0]['file_name']);
             }
 
             // Multiple applicants: create ZIP package
@@ -217,7 +218,11 @@ class VisaApplicationController extends Controller
             }
 
             foreach ($files as $file) {
-                $contents = Storage::disk($disk)->get($file['storage_path']);
+                $doc = $file['document'];
+                $contents = ! empty($doc->file_contents)
+                    ? $doc->file_contents
+                    : Storage::disk($disk)->get($doc->file_path);
+
                 if ($contents !== null) {
                     $zip->addFromString($file['file_name'], $contents);
                 }
@@ -250,22 +255,21 @@ class VisaApplicationController extends Controller
     }
 
     /**
-     * Download or stream generated file safely across Local, S3, or R2 disks,
-     * with optional PDF conversion.
+     * Download or stream generated file safely with self-healing file resolution
+     * and optional PDF conversion.
      */
-    /**
-     * Download or stream generated file safely across Local, S3, R2, or absolute paths,
-     * with optional PDF conversion.
-     */
-    private function downloadDocument(string $filePath, ?string $downloadName = null, string $format = 'docx'): Response
-    {
-        $default = config('filesystems.default', 'public');
-        $disk    = $default === 'local' ? 'public' : $default;
-        $name    = $downloadName ?: basename($filePath);
+    private function downloadDocument(
+        ApplicantDocument|InternshipDocument|string $documentOrPath,
+        ?string $downloadName = null,
+        string $format = 'docx'
+    ): Response {
+        $filePath = is_string($documentOrPath) ? $documentOrPath : (string) ($documentOrPath->file_path ?? '');
+        $name     = $downloadName ?: basename($filePath);
+        $disk     = config('filesystems.default') === 'local' ? 'public' : config('filesystems.default', 'public');
 
-        // Check all possible paths where the file could be saved
+        // 1. Search candidate paths on disk
         $candidates = [
-            $filePath, // Direct absolute path
+            $filePath,
             storage_path('app/public/' . ltrim($filePath, '/')),
             storage_path('app/private/' . ltrim($filePath, '/')),
             storage_path('app/' . ltrim($filePath, '/')),
@@ -279,27 +283,52 @@ class VisaApplicationController extends Controller
             if (Storage::disk('public')->exists($filePath)) {
                 $candidates[] = Storage::disk('public')->path($filePath);
             }
-            if (Storage::disk('local')->exists($filePath)) {
-                $candidates[] = Storage::disk('local')->path($filePath);
-            }
         } catch (Throwable) {
-            // Ignore disk resolution failures and fallback to candidates
+            // Ignore disk resolution exceptions
         }
 
         $localPath = null;
         foreach ($candidates as $candidate) {
-            if ($candidate && file_exists($candidate) && is_file($candidate)) {
+            if ($candidate && is_file($candidate) && file_exists($candidate) && filesize($candidate) > 0) {
                 $localPath = $candidate;
                 break;
             }
         }
 
+        // 2. Self-Healing: If file is missing on disk, write it from memory/storage
         if (! $localPath) {
-            Log::error("[VISA CONTROLLER] File not found. Checked locations: " . implode(', ', array_filter($candidates)));
+            $contents = null;
+            if (is_object($documentOrPath) && ! empty($documentOrPath->file_contents)) {
+                $contents = $documentOrPath->file_contents;
+            } elseif (Storage::disk($disk)->exists($filePath)) {
+                $contents = Storage::disk($disk)->get($filePath);
+            } elseif (Storage::disk('public')->exists($filePath)) {
+                $contents = Storage::disk('public')->get($filePath);
+            }
+
+            if ($contents) {
+                $targetPath = storage_path('app/public/' . ltrim($filePath, '/'));
+                @mkdir(dirname($targetPath), 0777, true);
+                @file_put_contents($targetPath, $contents);
+                if (file_exists($targetPath)) {
+                    $localPath = $targetPath;
+                }
+            }
+        }
+
+        // 3. Fallback: Write directly to sys_get_temp_dir
+        if (! $localPath && is_object($documentOrPath) && ! empty($documentOrPath->file_contents)) {
+            $tempPath = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'visa_doc_' . uniqid('', true) . '.docx';
+            file_put_contents($tempPath, $documentOrPath->file_contents);
+            $localPath = $tempPath;
+        }
+
+        if (! $localPath || ! file_exists($localPath)) {
+            Log::error("[VISA CONTROLLER] File not found. Checked: " . implode(', ', array_filter($candidates)));
             throw new RuntimeException("Generated visa document was not found at path: [{$filePath}]");
         }
 
-        // If PDF format is requested, convert .docx to .pdf
+        // 4. PDF conversion
         if ($format === 'pdf') {
             $pdfPath = $this->visaGenerator->convertToPdf($localPath);
 
@@ -309,7 +338,7 @@ class VisaApplicationController extends Controller
             ])->deleteFileAfterSend(true);
         }
 
-        // Default: docx
+        // 5. DOCX download
         return response()->download($localPath, $name, [
             'Content-Type'                  => 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
             'Access-Control-Expose-Headers' => 'Content-Disposition',
