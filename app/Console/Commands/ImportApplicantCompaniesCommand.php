@@ -32,7 +32,7 @@ class ImportApplicantCompaniesCommand extends Command
      *
      * @var string
      */
-    protected $description = 'Import and assign companies to applicants from Excel attendance/group sheets (G1, G2, G3)';
+    protected $description = 'Import and assign companies to applicants, batches, and create missing internships from Excel';
 
     /**
      * Execute the console command.
@@ -169,7 +169,7 @@ class ImportApplicantCompaniesCommand extends Command
                     'row'       => $rowIndex,
                     'name'      => "{$matchedApplicant->last_name}, {$matchedApplicant->first_name}",
                     'company'   => $rawCompany,
-                    'status'    => '<fg=green>Updated (ID: ' . $matchedApplicant->id . ')</>',
+                    'status'    => '<fg=green>Updated & Synced (ID: ' . $matchedApplicant->id . ')</>',
                 ];
             }
         }
@@ -224,9 +224,9 @@ class ImportApplicantCompaniesCommand extends Command
 
         $this->newLine();
         $this->info("================ OVERALL IMPORT SUMMARY ================");
-        $this->info("✅ Total Matched & Assigned : {$totalMatched}");
-        $this->warn("⚠️  Total Not Found in DB   : {$totalNotFound}");
-        $this->comment("⏭️  Total Skipped           : {$totalSkipped}");
+        $this->info("✅ Total Matched & Synced : {$totalMatched}");
+        $this->warn("⚠️  Total Not Found in DB : {$totalNotFound}");
+        $this->comment("⏭️  Total Skipped         : {$totalSkipped}");
         $this->info("========================================================");
 
         return self::SUCCESS;
@@ -317,15 +317,10 @@ class ImportApplicantCompaniesCommand extends Command
         return null;
     }
 
-    /**
-     * Clean and normalize name strings.
-     */
     private function normalize(string $str): string
     {
-        // Replace Ñ with N
         $str = str_replace(['Ñ', 'ñ', '&Ntilde;', '&ntilde;'], 'N', $str);
 
-        // Transliterate accents
         if (function_exists('iconv')) {
             $converted = @iconv('UTF-8', 'ASCII//TRANSLIT//IGNORE', $str);
             if ($converted !== false) {
@@ -334,28 +329,18 @@ class ImportApplicantCompaniesCommand extends Command
         }
 
         $str = strtoupper($str);
-
-        // Replace all punctuation (including periods attached to words like PEÑA.) with spaces
         $str = preg_replace('/[^A-Z0-9\s]/', ' ', $str) ?? $str;
-
-        // Remove suffixes as standalone words
         $str = preg_replace('/\b(JR|SR|III|II|IV|I)\b/', ' ', $str) ?? $str;
 
         return trim(preg_replace('/\s+/', ' ', $str) ?? $str);
     }
 
-    /**
-     * Split string into meaningful word tokens (ignoring single letters like initials).
-     */
     private function getWordTokens(string $normalizedStr): array
     {
         $words = explode(' ', $normalizedStr);
         return array_values(array_filter($words, fn($w) => strlen($w) > 1));
     }
 
-    /**
-     * Scored smart Applicant matching.
-     */
     private function findApplicant(string $rawName, Collection $applicants): ?Applicant
     {
         $targetClean = $this->normalize($rawName);
@@ -377,47 +362,38 @@ class ImportApplicantCompaniesCommand extends Command
                 continue;
             }
 
-            // Exclude trivial dummy accounts like "DE, LA"
             if (strlen($ln) < 2 || strlen($fn) < 2) {
                 continue;
             }
 
             $score = 0;
 
-            // 1. Exact full-string equality
             $fullName1 = trim("{$ln} {$fn} {$mn}");
             $fullName2 = trim("{$ln} {$fn}");
             $fullName3 = trim("{$fn} {$mn} {$ln}");
             $fullName4 = trim("{$fn} {$ln}");
 
             if ($targetClean === $fullName1 || $targetClean === $fullName2 || $targetClean === $fullName3 || $targetClean === $fullName4) {
-                return $app; // 100% exact match
+                return $app;
             }
 
-            // 2. Token overlap check
             $lnTokens = $this->getWordTokens($ln);
             $fnTokens = $this->getWordTokens($fn);
             $mnTokens = $this->getWordTokens($mn);
 
-            // Require ALL words in the applicant's Last Name to be present in target
             $lnMatches = ! empty($lnTokens) && empty(array_diff($lnTokens, $targetTokens));
-
-            // Require at least the first/primary word in First Name to be present in target
             $fnMatches = ! empty($fnTokens) && count(array_intersect($fnTokens, $targetTokens)) > 0;
 
             if ($lnMatches && $fnMatches) {
                 $score = 80;
 
-                // Bonus if middle name is also present
                 if (! empty($mnTokens) && count(array_intersect($mnTokens, $targetTokens)) > 0) {
                     $score += 15;
                 }
 
-                // Bonus for character length of matched last name
                 $score += min(strlen($ln), 5);
             }
 
-            // 3. Fallback: Check if target contains exact substring of LN and FN
             if ($score === 0 && strlen($ln) >= 3 && strlen($fn) >= 3) {
                 if (str_contains($targetClean, $ln) && str_contains($targetClean, $fn)) {
                     $score = 70;
@@ -430,7 +406,6 @@ class ImportApplicantCompaniesCommand extends Command
             }
         }
 
-        // Only return if confidence is high (score >= 70)
         return $bestScore >= 70 ? $bestApplicant : null;
     }
 
@@ -449,54 +424,124 @@ class ImportApplicantCompaniesCommand extends Command
                     );
                     $companyId = $company->id;
                 } catch (Throwable) {
+                    try {
+                        $company = Company::where('name', $companyName)->first();
+                        $companyId = $company?->id;
+                    } catch (Throwable) {}
                 }
             }
 
-            // 2. Update Applicant table
-            $applicantUpdated = false;
+            // 2. Update Applicant table fields
             $appCols = Schema::getColumnListing($applicant->getTable());
+            $applicantUpdated = false;
 
-            if (in_array('company_id', $appCols, true) && $companyId) {
-                $applicant->company_id = $companyId;
-                $applicantUpdated = true;
-            }
-            if (in_array('company_name', $appCols, true)) {
-                $applicant->company_name = $companyName;
-                $applicantUpdated = true;
-            }
-            if (in_array('receiving_company_id', $appCols, true) && $companyId) {
-                $applicant->receiving_company_id = $companyId;
-                $applicantUpdated = true;
+            $appFields = [
+                'company_id'           => $companyId,
+                'company_name'         => $companyName,
+                'current_company'      => $companyName,
+                'current_company_id'   => $companyId,
+                'receiving_company_id' => $companyId,
+                'deployment_company'   => $companyName,
+            ];
+
+            foreach ($appFields as $col => $val) {
+                if ($val !== null && in_array($col, $appCols, true)) {
+                    $applicant->{$col} = $val;
+                    $applicantUpdated = true;
+                }
             }
 
             if ($applicantUpdated) {
                 $applicant->save();
             }
 
-            // 3. Update Applicant's active/latest Internship record
-            if (class_exists(ApplicantInternship::class)) {
-                $internship = $applicant->internships()->latest('id')->first()
-                    ?? ApplicantInternship::where('applicant_id', $applicant->id)->latest('id')->first();
+            // 3. Update Applicant Batches (deployment_company)
+            $latestBatchId = null;
+            if (Schema::hasTable('applicant_batches')) {
+                $batchCols = Schema::getColumnListing('applicant_batches');
+                $batchUpdates = [];
+
+                if (in_array('deployment_company', $batchCols, true)) {
+                    $batchUpdates['deployment_company'] = $companyName;
+                }
+                if (in_array('company_id', $batchCols, true) && $companyId) {
+                    $batchUpdates['company_id'] = $companyId;
+                }
+
+                if (! empty($batchUpdates)) {
+                    DB::table('applicant_batches')
+                        ->where('applicant_id', $applicant->id)
+                        ->update($batchUpdates);
+                }
+
+                $latestBatchId = DB::table('applicant_batches')
+                    ->where('applicant_id', $applicant->id)
+                    ->latest('id')
+                    ->value('batch_id');
+            }
+
+            // 4. Create or Update Applicant Internship (applicant_internships)
+            if (Schema::hasTable('applicant_internships')) {
+                $internCols = Schema::getColumnListing('applicant_internships');
+
+                $internship = null;
+                if (class_exists(ApplicantInternship::class)) {
+                    $internship = ApplicantInternship::where('applicant_id', $applicant->id)->latest('id')->first();
+                }
 
                 if ($internship) {
-                    $internCols = Schema::getColumnListing($internship->getTable());
-                    $internUpdated = false;
-
+                    // Update existing internship
                     if (in_array('company_id', $internCols, true) && $companyId) {
                         $internship->company_id = $companyId;
-                        $internUpdated = true;
                     }
                     if (in_array('host_company_id', $internCols, true) && $companyId) {
                         $internship->host_company_id = $companyId;
-                        $internUpdated = true;
                     }
                     if (in_array('company_name', $internCols, true)) {
                         $internship->company_name = $companyName;
-                        $internUpdated = true;
+                    }
+                    if (in_array('batch_id', $internCols, true) && $latestBatchId && empty($internship->batch_id)) {
+                        $internship->batch_id = $latestBatchId;
+                    }
+                    $internship->save();
+                } else {
+                    // CREATE a new internship record if none exists
+                    $newInternData = [
+                        'applicant_id' => $applicant->id,
+                        'created_at'   => now(),
+                        'updated_at'   => now(),
+                    ];
+
+                    if (in_array('company_id', $internCols, true) && $companyId) {
+                        $newInternData['company_id'] = $companyId;
+                    }
+                    if (in_array('host_company_id', $internCols, true) && $companyId) {
+                        $newInternData['host_company_id'] = $companyId;
+                    }
+                    if (in_array('company_name', $internCols, true)) {
+                        $newInternData['company_name'] = $companyName;
+                    }
+                    if (in_array('batch_id', $internCols, true) && $latestBatchId) {
+                        $newInternData['batch_id'] = $latestBatchId;
+                    }
+                    if (in_array('status', $internCols, true)) {
+                        $newInternData['status'] = 'deployed';
+                    }
+                    if (in_array('internship_status', $internCols, true)) {
+                        $newInternData['internship_status'] = 'deployed';
+                    }
+                    if (in_array('country', $internCols, true)) {
+                        $newInternData['country'] = 'Japan';
                     }
 
-                    if ($internUpdated) {
-                        $internship->save();
+                    if (class_exists(ApplicantInternship::class)) {
+                        try {
+                            ApplicantInternship::create($newInternData);
+                        } catch (Throwable) {
+                            DB::table('applicant_internships')->insert($newInternData);
+                        }
+                    } else {
+                        DB::table('applicant_internships')->insert($newInternData);
                     }
                 }
             }
