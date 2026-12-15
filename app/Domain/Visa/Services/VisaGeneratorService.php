@@ -219,11 +219,9 @@ class VisaGeneratorService
         $checkedBytes   = file_get_contents($checkedPath);
         $uncheckedBytes = file_get_contents($uncheckedPath);
 
-        // 1. Add PNG binaries to word/media/
         $zip->addFromString('word/media/X_box.png', $checkedBytes);
         $zip->addFromString('word/media/box.png', $uncheckedBytes);
 
-        // 2. Register relationships in word/_rels/document.xml.rels
         $relsXml = $zip->getFromName('word/_rels/document.xml.rels');
         if ($relsXml !== false) {
             if (! str_contains($relsXml, 'Id="rIdBoxChecked"')) {
@@ -237,7 +235,6 @@ class VisaGeneratorService
             $zip->addFromString('word/_rels/document.xml.rels', $relsXml);
         }
 
-        // 3. Register PNG in [Content_Types].xml
         $contentTypes = $zip->getFromName('[Content_Types].xml');
         if ($contentTypes !== false && ! str_contains($contentTypes, 'Extension="png"')) {
             $pngType      = '<Default Extension="png" ContentType="image/png"/>';
@@ -246,9 +243,6 @@ class VisaGeneratorService
         }
     }
 
-    /**
-     * Strict inline 0.155 inch (141,732 EMUs) image box to prevent line stretching.
-     */
     private function makeBoxImageXml(bool $isChecked): string
     {
         static $imgSeq = 2000;
@@ -659,7 +653,7 @@ class VisaGeneratorService
                 '[DATE_ARRIVAL]'
             ) => $dateArrivalVal !== '' ? (' ' . $dateArrivalVal) : '',
 
-            // Address
+            // Short Clean Address (Barangay, City, Province, Philippines)
             $this->makeXmlTagTolerantPattern(
                 '{{ADDRESS}}',
                 '{{ ADDRESS }}',

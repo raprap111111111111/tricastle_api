@@ -153,7 +153,6 @@ class VisaResolverService
         $givenNames = trim("{$firstName} {$middleName}");
 
         // 2. Date of birth (DD/MM/YYYY)
-        // 2. Date of birth (DD/MM/YYYY)
         $rawBirthDate = $this->pick($applicant, [
             'date_of_birth',
             'birth_date',
@@ -165,44 +164,62 @@ class VisaResolverService
         ]);
         $birthDate = $this->formatDate($rawBirthDate);
 
-        // 3. Resolve Complete Residential Address (Street/Barangay, City, Province, Philippines)
-        $rawCurrent = trim((string) ($dto?->hotel_address ?? $this->pick($applicant, [
-            'current_address',
-            'address',
-            'present_address',
-            'permanent_address',
-            'residential_address',
-            'street_address',
-            'home_address',
-            'full_address',
-            'address_1',
-            'street',
-        ]) ?? ''));
+        // 3. Resolve Short Clean Address strictly: Barangay, City, Province, Philippines
+        $barangay = trim((string) ($this->pick($applicant, ['barangay', 'brgy', 'address_barangay', 'current_barangay', 'village']) ?? ''));
+        $appCity  = trim((string) ($this->pick($applicant, ['city', 'municipality', 'address_city', 'town', 'current_city']) ?? ''));
+        $appProv  = trim((string) ($this->pick($applicant, ['province', 'address_province', 'state', 'current_province']) ?? ''));
 
-        $barangay = trim((string) ($this->pick($applicant, ['barangay', 'brgy', 'village', 'subdivision_name']) ?? ''));
-        $appCity  = trim((string) ($this->pick($applicant, ['city', 'municipality', 'address_city', 'town']) ?? ''));
-        $appProv  = trim((string) ($this->pick($applicant, ['province', 'address_province', 'state']) ?? ''));
+        // If specific fields are empty, extract only brgy, city, and province from raw string
+        if ($appCity === '' || $appProv === '') {
+            $rawAddress = trim((string) ($this->pick($applicant, [
+                'current_address',
+                'address',
+                'present_address',
+                'permanent_address',
+                'residential_address',
+                'full_address',
+            ]) ?? ''));
+
+            if ($rawAddress !== '') {
+                $parts = array_values(array_filter(array_map('trim', explode(',', $rawAddress))));
+                if (! empty($parts) && strcasecmp(end($parts), 'Philippines') === 0) {
+                    array_pop($parts);
+                }
+                if ($appProv === '' && ! empty($parts)) {
+                    $appProv = array_pop($parts);
+                }
+                if ($appCity === '' && ! empty($parts)) {
+                    $appCity = array_pop($parts);
+                }
+                if ($barangay === '' && ! empty($parts)) {
+                    $barangay = array_pop($parts);
+                }
+            }
+        }
 
         $addressParts = [];
-        if ($rawCurrent !== '') {
-            $addressParts[] = rtrim($rawCurrent, ',');
-        }
-        if ($barangay !== '' && ! Str::contains(strtolower($rawCurrent), strtolower($barangay))) {
-            $addressParts[] = $barangay;
-        }
-        if ($appCity !== '' && ! Str::contains(strtolower($rawCurrent), strtolower($appCity))) {
-            $addressParts[] = $appCity;
-        }
-        if ($appProv !== '' && ! Str::contains(strtolower($rawCurrent), strtolower($appProv))) {
-            $addressParts[] = $appProv;
+        if ($barangay !== '') {
+            $bClean = $this->toTitleCase($barangay);
+            // If barangay is just numbers e.g. "39", format as "Barangay 39"
+            if (is_numeric($bClean) || preg_match('/^\d+[a-zA-Z]?$/', $bClean)) {
+                $bClean = 'Barangay ' . $bClean;
+            } elseif (! Str::startsWith(strtolower($bClean), ['barangay', 'brgy'])) {
+                $bClean = 'Barangay ' . $bClean;
+            }
+            $addressParts[] = $bClean;
         }
 
-        $combined = implode(', ', $addressParts);
-        if ($combined !== '' && ! Str::contains(strtolower($combined), 'philippines')) {
-            $addressParts[] = 'Philippines';
+        if ($appCity !== '') {
+            $addressParts[] = $this->toTitleCase($appCity);
         }
 
-        $address = $this->toTitleCase(implode(', ', $addressParts));
+        if ($appProv !== '') {
+            $addressParts[] = $this->toTitleCase($appProv);
+        }
+
+        $addressParts[] = 'Philippines';
+
+        $address = implode(', ', array_unique($addressParts));
 
         // 4. Place of birth (City, Province, Country)
         $rawBirthPlace = trim((string) ($this->pick($applicant, [
@@ -227,30 +244,20 @@ class VisaResolverService
             } elseif (count($parts) === 2) {
                 $city = $this->toTitleCase($parts[0]);
                 if (strcasecmp($parts[1], 'Philippines') === 0) {
-                    $province = $this->toTitleCase($this->pick($applicant, ['province', 'address_province', 'state']) ?? '');
+                    $province = $this->toTitleCase($appProv);
                 } else {
                     $province = $this->toTitleCase($parts[1]);
                 }
             } else {
                 $city     = $this->toTitleCase($parts[0]);
-                $province = $this->toTitleCase($this->pick($applicant, ['province', 'address_province', 'state']) ?? '');
+                $province = $this->toTitleCase($appProv);
             }
         } else {
-            // Fallback to applicant city & province fields
-            $city     = $this->toTitleCase($this->pick($applicant, ['city', 'municipality', 'address_city', 'town']) ?? '');
-            $province = $this->toTitleCase($this->pick($applicant, ['province', 'address_province', 'state']) ?? '');
+            $city     = $this->toTitleCase($appCity);
+            $province = $this->toTitleCase($appProv);
         }
 
-        // If city/province are still blank, extract from address
-        if ($city === '' && $rawCurrent !== '') {
-            $addrParts = array_values(array_filter(array_map('trim', explode(',', $rawCurrent))));
-            if (count($addrParts) >= 2) {
-                $city     = $this->toTitleCase($addrParts[count($addrParts) - 2]);
-                $province = $this->toTitleCase($addrParts[count($addrParts) - 1]);
-            }
-        }
-
-        // 4. Gender (Sex) Checkboxes
+        // 5. Gender (Sex) Checkboxes
         $rawGender = strtolower(trim(
             $dto?->gender
                 ?? $this->pick($applicant, ['gender', 'sex'])
@@ -262,7 +269,7 @@ class VisaResolverService
         $checkMale   = $isMale   ? '☒' : '☐';
         $checkFemale = $isFemale ? '☒' : '☐';
 
-        // 6. Marital Status Checkboxes -> '☒' for selected, '☐' for unselected
+        // 6. Marital Status Checkboxes
         $rawStatus  = strtolower(trim($this->pick($applicant, ['civil_status', 'marital_status']) ?? 'single'));
         $isSingle   = Str::contains($rawStatus, ['single', 'unmarried']);
         $isMarried  = Str::contains($rawStatus, ['married']);
@@ -294,13 +301,8 @@ class VisaResolverService
             $applicant->load('passportIssuingOffice');
         }
 
-        if (! $applicant->relationLoaded('passportIssuingOffice') && ! empty($applicant->passport_issuing_office_id)) {
-            $applicant->load('passportIssuingOffice');
-        }
-
         $officeModel = $applicant->passportIssuingOffice ?? $applicant->passportOffice ?? null;
 
-        // Extract only the city from PassportIssuingOffice model
         $officeCity = trim((string) (
             $officeModel?->city
             ?? $officeModel?->name
@@ -315,9 +317,7 @@ class VisaResolverService
             ?? $this->pick($applicant, ['passport_issue_place', 'passport_place_of_issue', 'passport_issuing_office', 'city'])
             ?? 'Bacolod';
 
-        $placeOfIssue = $this->toTitleCase(trim((string) preg_replace('/^DFA\s+/i', '', (string) $rawPlaceOfIssue)));
-
-        // Issuing authority is strictly DFA
+        $placeOfIssue     = $this->toTitleCase(trim((string) preg_replace('/^DFA\s+/i', '', (string) $rawPlaceOfIssue)));
         $issuingAuthority = 'DFA';
 
         $rawIssueDate = $this->pick($passport, ['date_of_issue', 'issue_date', 'issued_date', 'date_issued', 'issued_at'])
@@ -418,7 +418,7 @@ class VisaResolverService
             'DATE_ARRIVAL'             => $dateArrival,
             'ARRIVAL_DATE'             => $dateArrival,
 
-            // Address & Contact
+            // Short Clean Address & Contact
             'ADDRESS'                  => $address,
             'CURRENT_ADDRESS'          => $address,
             'RESIDENTIAL_ADDRESS'      => $address,
