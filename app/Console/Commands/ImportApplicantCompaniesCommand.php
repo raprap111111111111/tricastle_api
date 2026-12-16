@@ -10,6 +10,7 @@ use App\Models\ApplicantInternship;
 use App\Models\Batch;
 use App\Models\Company;
 use App\Models\CompanyCategory;
+use App\Models\InternshipProgram;
 use Illuminate\Console\Command;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
@@ -26,9 +27,11 @@ class ImportApplicantCompaniesCommand extends Command
                             {--all : Print every row instead of the first 40}
                             {--dry-run : Preview only. Nothing is written}';
 
-    protected $description = 'Assign host (receiving) companies to applicants in one batch from an Excel sheet';
+    protected $description = 'Assign host (receiving) companies and batch groups to applicants from an Excel sheet';
 
     private ?int $defaultCategoryId = null;
+    private ?InternshipProgram $defaultProgram = null;
+    private array $groupMap = [];
 
     public function handle(): int
     {
@@ -64,6 +67,11 @@ class ImportApplicantCompaniesCommand extends Command
         $this->info("Found Batch: #{$batch->batch_number} - {$batch->name} (Database ID: {$batchId})");
 
         $this->defaultCategoryId = $this->resolveDefaultCategoryId();
+        $this->defaultProgram    = $batch->internshipProgram 
+            ?? InternshipProgram::where('is_active', true)->first() 
+            ?? InternshipProgram::first();
+
+        $this->groupMap = $this->resolveBatchGroups($batch);
 
         try {
             $spreadsheet = IOFactory::load($filePath);
@@ -103,6 +111,7 @@ class ImportApplicantCompaniesCommand extends Command
             }
 
             $stats[$sheetName] = ['matched' => 0, 'not_found' => 0, 'ambiguous' => 0, 'ignored' => 0, 'skipped' => 0, 'errors' => 0];
+            $groupId = $this->groupMap[strtoupper($sheetName)] ?? null;
 
             foreach ($rows as $rowIndex => $row) {
                 if ($rowIndex <= $map['header_row']) {
@@ -151,7 +160,7 @@ class ImportApplicantCompaniesCommand extends Command
                 try {
                     $status = $isDryRun
                         ? 'Would update'
-                        : $this->applyCompany($applicant, $batch, $rawCompany);
+                        : $this->applyCompany($applicant, $batch, $rawCompany, $groupId);
 
                     $stats[$sheetName]['matched']++;
                     $results[] = [$sheetName, $rowIndex, "{$displayName} (ID: {$applicant->id})", $rawCompany, "<fg=green>{$status}</>"];
@@ -203,6 +212,48 @@ class ImportApplicantCompaniesCommand extends Command
         return self::SUCCESS;
     }
 
+    private function resolveBatchGroups(Batch $batch): array
+    {
+        if (! Schema::hasTable('batch_groups')) {
+            return [];
+        }
+
+        $defs = [
+            'G1' => ['name' => 'Group 1', 'color' => '#3B82F6'],
+            'G2' => ['name' => 'Group 2', 'color' => '#10B981'],
+            'G3' => ['name' => 'Group 3', 'color' => '#F59E0B'],
+        ];
+
+        $map = [];
+
+        foreach ($defs as $key => $def) {
+            $group = DB::table('batch_groups')
+                ->where('batch_id', $batch->id)
+                ->where(function ($q) use ($def, $key) {
+                    $q->where('name', $def['name'])
+                      ->orWhere('name', $key)
+                      ->orWhere('name', 'like', "%{$def['name']}%");
+                })
+                ->first();
+
+            if ($group !== null) {
+                $map[$key] = (int) $group->id;
+            } else {
+                $id = DB::table('batch_groups')->insertGetId([
+                    'batch_id'   => $batch->id,
+                    'name'       => $def['name'],
+                    'color'      => $def['color'],
+                    'max_slots'  => 60,
+                    'created_at' => now(),
+                    'updated_at' => now(),
+                ]);
+                $map[$key] = (int) $id;
+            }
+        }
+
+        return $map;
+    }
+
     private function resolveDefaultCategoryId(): ?int
     {
         if (! Schema::hasColumn('companies', 'category_id')) {
@@ -214,32 +265,16 @@ class ImportApplicantCompaniesCommand extends Command
             return (int) $existing;
         }
 
-        $category = CompanyCategory::whereIn('slug', ['host-company', 'receiving-company', 'employer', 'japanese-company', 'host', 'receiving'])
-            ->orWhere('name', 'like', '%Host%')
-            ->orWhere('name', 'like', '%Receiving%')
-            ->orWhere('name', 'like', '%Employer%')
+        $category = CompanyCategory::where('slug', 'general-construction')
+            ->orWhere('name', 'like', '%Construction%')
             ->first();
 
         if ($category !== null) {
             return (int) $category->id;
         }
 
-        $active = CompanyCategory::where('is_active', true)->first();
-        if ($active !== null) {
-            return (int) $active->id;
-        }
-
         $first = CompanyCategory::first();
-        if ($first !== null) {
-            return (int) $first->id;
-        }
-
-        $created = CompanyCategory::create([
-            'name'      => 'Host Company',
-            'is_active' => true,
-        ]);
-
-        return (int) $created->id;
+        return $first !== null ? (int) $first->id : 1;
     }
 
     private function resolveTargetSheets(array $all, string $filter): array
@@ -505,70 +540,74 @@ class ImportApplicantCompaniesCommand extends Command
         }
 
         $payload = [
-            'code'      => $code,
-            'name'      => $companyName,
-            'country'   => 'Japan',
-            'is_active' => true,
+            'code'        => $code,
+            'name'        => $companyName,
+            'country'     => 'Japan',
+            'is_active'   => true,
+            'category_id' => $this->defaultCategoryId,
         ];
-
-        if ($this->defaultCategoryId !== null) {
-            $payload['category_id'] = $this->defaultCategoryId;
-        }
 
         return Company::create($payload);
     }
 
-    private function applyCompany(Applicant $applicant, Batch $batch, string $companyName): string
+    private function applyCompany(Applicant $applicant, Batch $batch, string $companyName, ?int $batchGroupId = null): string
     {
-        return DB::transaction(function () use ($applicant, $batch, $companyName) {
+        return DB::transaction(function () use ($applicant, $batch, $companyName, $batchGroupId) {
             $company = $this->resolveOrCreateCompany($companyName);
+
+            $batchUpdate = [
+                'deployment_company' => $companyName,
+                'updated_at'         => now(),
+            ];
+
+            if ($batchGroupId !== null) {
+                $batchUpdate['batch_group_id'] = $batchGroupId;
+            }
 
             DB::table('applicant_batches')
                 ->where('applicant_id', $applicant->id)
                 ->where('batch_id', $batch->id)
-                ->update([
-                    'deployment_company' => $companyName,
-                    'updated_at'         => now(),
-                ]);
+                ->update($batchUpdate);
 
             $internship = ApplicantInternship::query()
                 ->where('applicant_id', $applicant->id)
                 ->latest('id')
                 ->first();
 
+            $program = $batch->internshipProgram ?? $this->defaultProgram;
+
             if ($internship !== null) {
                 $internship->batch_id             = $batch->id;
                 $internship->receiving_company_id = $company->id;
+                $internship->accepting_company_id = $batch->accepting_company_id ?? $company->id;
 
-                if ($internship->accepting_company_id === null && $batch->accepting_company_id !== null) {
-                    $internship->accepting_company_id = $batch->accepting_company_id;
+                if (empty($internship->job_description)) {
+                    $internship->job_description = $batch->default_job_description ?? $program?->trade ?? 'Construction';
                 }
 
                 $internship->save();
 
-                return 'Updated (batch + internship)';
+                return 'Updated (batch + group + internship)';
             }
 
-            $program = $batch->internshipProgram;
-
             if ($program === null) {
-                return 'Updated (batch only, no valid program to create internship)';
+                return 'Updated (batch + group only, no valid program)';
             }
 
             ApplicantInternship::create([
                 'applicant_id'           => $applicant->id,
                 'batch_id'               => $batch->id,
                 'internship_program_id'  => $program->id,
-                'program_type'           => $program->program_type,
+                'program_type'           => $program->program_type ?? 'TITP',
                 'status'                 => InternshipStatus::Pending,
                 'is_current'             => true,
-                'dispatching_company_id' => $program->dispatching_company_id,
-                'accepting_company_id'   => $batch->accepting_company_id ?? $program->accepting_company_id,
+                'dispatching_company_id' => $program->dispatching_company_id ?? null,
+                'accepting_company_id'   => $batch->accepting_company_id ?? $company->id,
                 'receiving_company_id'   => $company->id,
                 'contract_start'         => $batch->contract_start,
                 'contract_end'           => $batch->contract_end,
-                'contract_years'         => $batch->contract_years,
-                'job_description'        => $batch->default_job_description,
+                'contract_years'         => $batch->contract_years ?? 3,
+                'job_description'        => $batch->default_job_description ?? $program->trade ?? 'Construction',
                 'place_of_internship'    => $batch->place_of_internship_override,
                 'municipality'           => $batch->municipality,
                 'stipend_amount'         => $batch->stipend_amount,
@@ -580,7 +619,7 @@ class ImportApplicantCompaniesCommand extends Command
                 'lunch_break'            => $batch->lunch_break,
             ]);
 
-            return 'Updated (batch + created internship)';
+            return 'Updated (batch + group + created internship)';
         });
     }
 }
