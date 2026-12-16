@@ -4,9 +4,12 @@ declare(strict_types=1);
 
 namespace App\Console\Commands;
 
+use App\Enums\InternshipStatus;
 use App\Models\Applicant;
 use App\Models\ApplicantInternship;
+use App\Models\Batch;
 use App\Models\Company;
+use App\Models\CompanyCategory;
 use Illuminate\Console\Command;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
@@ -16,535 +19,568 @@ use Throwable;
 
 class ImportApplicantCompaniesCommand extends Command
 {
-    /**
-     * The name and signature of the console command.
-     *
-     * @var string
-     */
     protected $signature = 'applicants:import-companies
-                            {file : Path to the Excel (.xlsx, .xls, .csv) file}
-                            {--sheets=G1,G2,G3 : Comma-separated list of sheet names (use * for all sheets)}
-                            {--all : Display all rows in the table without truncating}
-                            {--dry-run : Simulate the import without modifying the database}';
+                            {file : Path to the Excel file}
+                            {--batch=47 : Batch number, name, or database ID}
+                            {--sheets=G1,G2,G3 : Comma-separated sheet names, or * for all}
+                            {--all : Print every row instead of the first 40}
+                            {--dry-run : Preview only. Nothing is written}';
 
-    /**
-     * The console command description.
-     *
-     * @var string
-     */
-    protected $description = 'Import and assign companies to applicants, batches, and create missing internships from Excel';
+    protected $description = 'Assign host (receiving) companies to applicants in one batch from an Excel sheet';
 
-    /**
-     * Execute the console command.
-     */
+    private ?int $defaultCategoryId = null;
+
     public function handle(): int
     {
-        $filePath = (string) $this->argument('file');
-        $isDryRun = (bool) $this->option('dry-run');
+        $filePath    = (string) $this->argument('file');
+        $isDryRun    = (bool) $this->option('dry-run');
+        $batchInput  = trim((string) $this->option('batch'));
         $sheetFilter = (string) $this->option('sheets');
-        $showAll = (bool) $this->option('all');
+        $showAll     = (bool) $this->option('all');
 
-        if (! file_exists($filePath)) {
-            $this->error("❌ File not found at: {$filePath}");
+        if (! is_file($filePath)) {
+            $this->error("File not found: {$filePath}");
             return self::FAILURE;
         }
 
-        $this->info("📂 Loading spreadsheet: {$filePath}");
-        if ($isDryRun) {
-            $this->warn("⚠️  DRY RUN MODE ENABLED: No changes will be saved to database.");
+        $batch = Batch::with('internshipProgram')
+            ->where('batch_number', $batchInput)
+            ->orWhere('batch_number', 'B' . $batchInput)
+            ->orWhere('name', 'like', "%Batch {$batchInput}%")
+            ->orWhere('name', 'like', "%{$batchInput}%")
+            ->first();
+
+        if (! $batch && is_numeric($batchInput)) {
+            $batch = Batch::with('internshipProgram')->find((int) $batchInput);
         }
+
+        if (! $batch) {
+            $this->error("Batch '{$batchInput}' not found in database.");
+            return self::FAILURE;
+        }
+
+        $batchId = (int) $batch->id;
+
+        $this->info("Found Batch: #{$batch->batch_number} - {$batch->name} (Database ID: {$batchId})");
+
+        $this->defaultCategoryId = $this->resolveDefaultCategoryId();
 
         try {
             $spreadsheet = IOFactory::load($filePath);
         } catch (Throwable $e) {
-            $this->error("❌ Failed to parse Excel file: " . $e->getMessage());
+            $this->error('Failed to parse Excel file: ' . $e->getMessage());
             return self::FAILURE;
         }
 
-        $allSheetNames = $spreadsheet->getSheetNames();
-        $targetSheets = $this->resolveTargetSheets($allSheetNames, $sheetFilter);
-
-        if (empty($targetSheets)) {
-            $this->error("❌ No matching sheets found in Excel file. Available sheets: " . implode(', ', $allSheetNames));
+        $targetSheets = $this->resolveTargetSheets($spreadsheet->getSheetNames(), $sheetFilter);
+        if ($targetSheets === []) {
+            $this->error('No matching sheets. Available: ' . implode(', ', $spreadsheet->getSheetNames()));
             return self::FAILURE;
         }
 
-        $this->info("🎯 Target Sheets: " . implode(', ', $targetSheets));
+        $applicants = $batch->applicants()->get();
 
-        // Preload applicants into memory
-        $applicants = Applicant::all();
-        $this->info("👥 Loaded {$applicants->count()} applicants from database for matching.");
+        $this->info("Batch #{$batch->batch_number}: {$applicants->count()} applicants loaded for matching.");
+        $this->info('Sheets: ' . implode(', ', $targetSheets));
+        if ($isDryRun) {
+            $this->warn('DRY RUN: nothing will be written.');
+        }
 
-        $sheetStats = [];
-        $unmatchedRows = [];
         $results = [];
+        $review  = [];
+        $stats   = [];
 
         foreach ($targetSheets as $sheetName) {
-            $sheet = $spreadsheet->getSheetByName($sheetName);
-            if (! $sheet) {
+            $rows = $spreadsheet->getSheetByName($sheetName)?->toArray(null, true, true, true) ?? [];
+            if ($rows === []) {
                 continue;
             }
 
-            $rows = $sheet->toArray(null, true, true, true);
-            if (empty($rows)) {
+            $map = $this->detectColumns($rows);
+            if ($map['name_col'] === null || $map['company_col'] === null) {
+                $this->warn("Sheet [{$sheetName}]: Name and Company headers not both found. Skipped.");
                 continue;
             }
 
-            $headerMap = $this->detectColumns($rows);
-
-            if (! $headerMap['name_col']) {
-                $this->warn("⚠️  Sheet [{$sheetName}]: Could not find a 'Name' column header. Skipping.");
-                continue;
-            }
-
-            $nameCol   = $headerMap['name_col'];
-            $compCol   = $headerMap['company_col'];
-            $headerRow = $headerMap['header_row'];
-
-            $sheetStats[$sheetName] = ['matched' => 0, 'not_found' => 0, 'skipped' => 0];
+            $stats[$sheetName] = ['matched' => 0, 'not_found' => 0, 'ambiguous' => 0, 'ignored' => 0, 'skipped' => 0, 'errors' => 0];
 
             foreach ($rows as $rowIndex => $row) {
-                if ($rowIndex <= $headerRow) {
+                if ($rowIndex <= $map['header_row']) {
                     continue;
                 }
 
-                $rawName = trim((string) ($row[$nameCol] ?? ''));
-                if (
-                    empty($rawName)
-                    || is_numeric($rawName)
-                    || str_starts_with(strtoupper($rawName), 'TOTAL')
-                    || str_starts_with(strtoupper($rawName), 'PAGE')
-                    || str_starts_with(strtoupper($rawName), 'GROUP')
-                ) {
+                $rawName = trim((string) ($row[$map['name_col']] ?? ''));
+                if ($this->isNoiseRow($rawName)) {
                     continue;
                 }
 
-                $rawCompany = $compCol ? trim((string) ($row[$compCol] ?? '')) : '';
-
-                if (empty($rawCompany)) {
-                    $rawCompany = $this->fallbackFindCompany($row, $sheetName);
-                }
-
-                if (empty($rawCompany)) {
-                    $sheetStats[$sheetName]['skipped']++;
-                    $results[] = [
-                        'sheet'     => $sheetName,
-                        'row'       => $rowIndex,
-                        'name'      => $rawName,
-                        'company'   => '<fg=yellow>N/A (Empty Company)</>',
-                        'status'    => '<fg=yellow>Skipped</>',
-                    ];
+                $rawCompany = $this->cleanCompanyName((string) ($row[$map['company_col']] ?? ''));
+                if ($rawCompany === '') {
+                    $stats[$sheetName]['skipped']++;
+                    $results[] = [$sheetName, $rowIndex, $rawName, '-', '<fg=yellow>Skipped (no company)</>'];
                     continue;
                 }
 
-                // Match applicant using scored algorithm
-                $matchedApplicant = $this->findApplicant($rawName, $applicants);
+                $match = $this->findApplicant($rawName, $applicants);
 
-                if (! $matchedApplicant) {
-                    $sheetStats[$sheetName]['not_found']++;
-                    $unmatchedRows[] = [
-                        'sheet'    => $sheetName,
-                        'row'      => $rowIndex,
-                        'raw_name' => $rawName,
-                        'company'  => $rawCompany,
-                    ];
-                    $results[] = [
-                        'sheet'     => $sheetName,
-                        'row'       => $rowIndex,
-                        'name'      => "<fg=red>{$rawName}</>",
-                        'company'   => $rawCompany,
-                        'status'    => '<fg=red>Not Found in DB</>',
-                    ];
+                if ($match['status'] === 'ignored') {
+                    $stats[$sheetName]['ignored']++;
+                    $results[] = [$sheetName, $rowIndex, $rawName, $rawCompany, '<fg=gray>Ignored (stub/ambiguous name)</>'];
                     continue;
                 }
 
-                $sheetStats[$sheetName]['matched']++;
-
-                if (! $isDryRun) {
-                    $this->assignCompanyToApplicant($matchedApplicant, $rawCompany);
+                if ($match['status'] === 'not_found') {
+                    $stats[$sheetName]['not_found']++;
+                    $review[]  = [$sheetName, $rowIndex, $rawName, $rawCompany];
+                    $results[] = [$sheetName, $rowIndex, "<fg=red>{$rawName}</>", $rawCompany, '<fg=red>Not found in batch</>'];
+                    continue;
                 }
 
-                $results[] = [
-                    'sheet'     => $sheetName,
-                    'row'       => $rowIndex,
-                    'name'      => "{$matchedApplicant->last_name}, {$matchedApplicant->first_name}",
-                    'company'   => $rawCompany,
-                    'status'    => '<fg=green>Updated & Synced (ID: ' . $matchedApplicant->id . ')</>',
-                ];
+                if ($match['status'] === 'ambiguous') {
+                    $ids = implode(', ', $match['ids']);
+                    $stats[$sheetName]['ambiguous']++;
+                    $review[]  = [$sheetName, $rowIndex, $rawName, "Ambiguous IDs: {$ids}"];
+                    $results[] = [$sheetName, $rowIndex, $rawName, $rawCompany, "<fg=magenta>Ambiguous ({$ids})</>"];
+                    continue;
+                }
+
+                /** @var Applicant $applicant */
+                $applicant   = $match['applicant'];
+                $displayName = trim("{$applicant->last_name}, {$applicant->first_name} {$applicant->middle_name}");
+
+                try {
+                    $status = $isDryRun
+                        ? 'Would update'
+                        : $this->applyCompany($applicant, $batch, $rawCompany);
+
+                    $stats[$sheetName]['matched']++;
+                    $results[] = [$sheetName, $rowIndex, "{$displayName} (ID: {$applicant->id})", $rawCompany, "<fg=green>{$status}</>"];
+                } catch (Throwable $e) {
+                    $stats[$sheetName]['errors']++;
+                    $review[]  = [$sheetName, $rowIndex, $rawName, 'ERROR: ' . $e->getMessage()];
+                    $results[] = [$sheetName, $rowIndex, "{$displayName} (ID: {$applicant->id})", $rawCompany, '<fg=red>Error (rolled back)</>'];
+                }
             }
         }
 
-        // Render Results Table
         $this->newLine();
-        $displayRows = $showAll ? $results : array_slice($results, 0, 40);
         $this->table(
-            ['Sheet', 'Row', 'Applicant Name', 'Assigned Company', 'Status'],
-            $displayRows
+            ['Sheet', 'Row', 'Applicant', 'Company', 'Status'],
+            $showAll ? $results : array_slice($results, 0, 40)
         );
 
         if (! $showAll && count($results) > 40) {
-            $this->comment('... showing first 40 rows. Pass --all to print all ' . count($results) . ' rows.');
+            $this->comment('Showing first 40 rows. Pass --all to see all ' . count($results) . '.');
         }
 
-        // Show Unmatched Applicants (if any)
-        if (! empty($unmatchedRows)) {
+        if ($review !== []) {
             $this->newLine();
-            $this->warn("⚠️  APPLICANTS NOT FOUND IN DATABASE (" . count($unmatchedRows) . "):");
-            $this->table(
-                ['Sheet', 'Row', 'Excel Name (Not Matched)', 'Excel Company'],
-                $unmatchedRows
-            );
+            $this->warn('Rows needing manual review (' . count($review) . '):');
+            $this->table(['Sheet', 'Row', 'Excel name', 'Company / Note'], $review);
         }
 
-        // Breakdown per Sheet
         $this->newLine();
-        $this->info("📊 BREAKDOWN PER SHEET:");
-        $sheetTable = [];
-        $totalMatched = 0;
-        $totalNotFound = 0;
-        $totalSkipped = 0;
+        $summary = [];
+        $totals  = ['matched' => 0, 'not_found' => 0, 'ambiguous' => 0, 'ignored' => 0, 'skipped' => 0, 'errors' => 0];
 
-        foreach ($sheetStats as $name => $st) {
-            $sheetTable[] = [
-                $name,
-                $st['matched'],
-                $st['not_found'],
-                $st['skipped'],
-                $st['matched'] + $st['not_found'] + $st['skipped'],
-            ];
-            $totalMatched += $st['matched'];
-            $totalNotFound += $st['not_found'];
-            $totalSkipped += $st['skipped'];
+        foreach ($stats as $sheet => $s) {
+            $summary[] = [$sheet, $s['matched'], $s['not_found'], $s['ambiguous'], $s['ignored'], $s['skipped'], $s['errors']];
+            foreach ($totals as $k => $_) {
+                $totals[$k] += $s[$k];
+            }
         }
 
-        $this->table(
-            ['Sheet Name', '✅ Matched', '❌ Not Found', '⏭️ Skipped', 'Total Rows'],
-            $sheetTable
-        );
+        $this->table(['Sheet', 'Matched', 'Not found', 'Ambiguous', 'Ignored', 'Skipped', 'Errors'], $summary);
+        $this->info(sprintf(
+            'Total matched: %d | Not found: %d | Ambiguous: %d | Ignored: %d | Skipped: %d | Errors: %d',
+            $totals['matched'], $totals['not_found'], $totals['ambiguous'], $totals['ignored'], $totals['skipped'], $totals['errors']
+        ));
 
-        $this->newLine();
-        $this->info("================ OVERALL IMPORT SUMMARY ================");
-        $this->info("✅ Total Matched & Synced : {$totalMatched}");
-        $this->warn("⚠️  Total Not Found in DB : {$totalNotFound}");
-        $this->comment("⏭️  Total Skipped         : {$totalSkipped}");
-        $this->info("========================================================");
+        if ($isDryRun) {
+            $this->warn('Dry run complete. Nothing was written.');
+        }
 
         return self::SUCCESS;
     }
 
-    private function resolveTargetSheets(array $allSheets, string $filter): array
+    private function resolveDefaultCategoryId(): ?int
     {
-        if ($filter === '*' || empty($filter)) {
-            return $allSheets;
+        if (! Schema::hasColumn('companies', 'category_id')) {
+            return null;
         }
 
-        $wanted = array_map('trim', explode(',', strtolower($filter)));
+        $existing = Company::whereNotNull('category_id')->latest('id')->value('category_id');
+        if ($existing !== null && CompanyCategory::where('id', $existing)->exists()) {
+            return (int) $existing;
+        }
 
-        return array_values(array_filter($allSheets, static function ($sheet) use ($wanted) {
-            $lower = strtolower($sheet);
-            foreach ($wanted as $w) {
-                if ($lower === $w || str_contains($lower, $w)) {
-                    return true;
-                }
-            }
-            return false;
-        }));
+        $category = CompanyCategory::whereIn('slug', ['host-company', 'receiving-company', 'employer', 'japanese-company', 'host', 'receiving'])
+            ->orWhere('name', 'like', '%Host%')
+            ->orWhere('name', 'like', '%Receiving%')
+            ->orWhere('name', 'like', '%Employer%')
+            ->first();
+
+        if ($category !== null) {
+            return (int) $category->id;
+        }
+
+        $active = CompanyCategory::where('is_active', true)->first();
+        if ($active !== null) {
+            return (int) $active->id;
+        }
+
+        $first = CompanyCategory::first();
+        if ($first !== null) {
+            return (int) $first->id;
+        }
+
+        $created = CompanyCategory::create([
+            'name'      => 'Host Company',
+            'is_active' => true,
+        ]);
+
+        return (int) $created->id;
+    }
+
+    private function resolveTargetSheets(array $all, string $filter): array
+    {
+        $filter = trim($filter);
+        if ($filter === '*' || $filter === '') {
+            return $all;
+        }
+
+        $wanted = array_map(fn (string $s) => strtolower(trim($s)), explode(',', $filter));
+
+        return array_values(array_filter(
+            $all,
+            fn (string $s) => in_array(strtolower(trim($s)), $wanted, true)
+        ));
     }
 
     private function detectColumns(array $rows): array
     {
-        $nameCol = null;
-        $compCol = null;
-        $headerRow = 1;
-
-        $nameKeywords = ['name', 'applicant', 'trainee', 'fullname', 'full name', 'student', 'intern', 'nama'];
-        $compKeywords = ['company', 'accepting', 'host', 'employer', 'kaisha', 'organization', 'receiving', 'firm'];
+        $nameKeywords = ['name', 'applicant', 'trainee', 'nama'];
+        $compKeywords = ['company', 'employer', 'host', 'receiving', 'accepting'];
 
         foreach (array_slice($rows, 0, 15, true) as $rIdx => $row) {
-            foreach ($row as $colLetter => $cellVal) {
-                $val = strtolower(trim((string) $cellVal));
-                if (empty($val)) {
+            $nameCol = null;
+            $compCol = null;
+
+            foreach ($row as $col => $cell) {
+                $val = strtolower(trim((string) $cell));
+                if ($val === '') {
                     continue;
                 }
 
-                if (! $nameCol) {
-                    foreach ($nameKeywords as $kw) {
-                        if ($val === $kw || str_contains($val, $kw)) {
-                            $nameCol = $colLetter;
-                            $headerRow = (int) $rIdx;
-                            break;
-                        }
-                    }
+                if ($nameCol === null && ! str_contains($val, 'company') && $this->containsAny($val, $nameKeywords)) {
+                    $nameCol = $col;
                 }
 
-                if (! $compCol) {
-                    foreach ($compKeywords as $kw) {
-                        if ($val === $kw || str_contains($val, $kw)) {
-                            $compCol = $colLetter;
-                            $headerRow = (int) $rIdx;
-                            break;
-                        }
-                    }
+                if ($compCol === null && $this->containsAny($val, $compKeywords)) {
+                    $compCol = $col;
                 }
             }
 
-            if ($nameCol && $compCol) {
-                break;
+            if ($nameCol !== null && $compCol !== null) {
+                return ['name_col' => $nameCol, 'company_col' => $compCol, 'header_row' => (int) $rIdx];
             }
         }
 
-        if (! $nameCol) {
-            $nameCol = isset($rows[1]['D']) ? 'D' : (isset($rows[1]['B']) ? 'B' : (isset($rows[1]['A']) ? 'A' : null));
-        }
-
-        return [
-            'name_col'    => $nameCol,
-            'company_col' => $compCol,
-            'header_row'  => $headerRow,
-        ];
+        return ['name_col' => null, 'company_col' => null, 'header_row' => 0];
     }
 
-    private function fallbackFindCompany(array $row, string $sheetName): ?string
+    private function containsAny(string $haystack, array $needles): bool
     {
-        foreach (['C', 'E', 'D', 'F', 'G'] as $col) {
-            if (! empty($row[$col]) && is_string($row[$col])) {
-                $val = trim($row[$col]);
-                if (strlen($val) > 2 && ! is_numeric($val) && ! in_array(strtoupper($val), ['M', 'F', 'PASSED', 'FAILED', 'PENDING', 'PRESENT', 'ABSENT'])) {
-                    return $val;
-                }
+        foreach ($needles as $needle) {
+            if (str_contains($haystack, $needle)) {
+                return true;
             }
         }
-        return null;
+
+        return false;
+    }
+
+    private function isNoiseRow(string $name): bool
+    {
+        if ($name === '' || is_numeric($name)) {
+            return true;
+        }
+
+        $upper = strtoupper($name);
+        foreach (['TOTAL', 'PAGE', 'GROUP'] as $prefix) {
+            if (str_starts_with($upper, $prefix)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private function cleanCompanyName(string $name): string
+    {
+        return trim(preg_replace('/\s+/', ' ', $name) ?? $name);
     }
 
     private function normalize(string $str): string
     {
-        $str = str_replace(['Ñ', 'ñ', '&Ntilde;', '&ntilde;'], 'N', $str);
+        $str = str_replace(['Ñ', 'ñ', 'Ň', 'ň'], 'N', $str);
 
-        if (function_exists('iconv')) {
-            $converted = @iconv('UTF-8', 'ASCII//TRANSLIT//IGNORE', $str);
-            if ($converted !== false) {
-                $str = $converted;
-            }
-        }
+        $ascii = function_exists('iconv') ? @iconv('UTF-8', 'ASCII//TRANSLIT//IGNORE', $str) : false;
+        $str   = $ascii !== false ? $ascii : $str;
 
         $str = strtoupper($str);
-        $str = preg_replace('/[^A-Z0-9\s]/', ' ', $str) ?? $str;
-        $str = preg_replace('/\b(JR|SR|III|II|IV|I)\b/', ' ', $str) ?? $str;
+        $str = preg_replace('/[^A-Z0-9\s]/', ' ', $str) ?? '';
+        $str = preg_replace('/\b(JR|SR|III|II|IV|I|NMN)\b/', ' ', $str) ?? '';
 
-        return trim(preg_replace('/\s+/', ' ', $str) ?? $str);
+        $str = preg_replace('/\bDE\s+LA\b/', 'DELA', $str) ?? '';
+        $str = preg_replace('/\bDE\s+LOS\b/', 'DELOS', $str) ?? '';
+        $str = preg_replace('/\bDE\s+LEON\b/', 'DELEON', $str) ?? '';
+        $str = preg_replace('/\bDE\s+GUZMAN\b/', 'DEGUZMAN', $str) ?? '';
+        $str = preg_replace('/\bDE\s+CASTRO\b/', 'DECASTRO', $str) ?? '';
+        $str = preg_replace('/\bDE\s+JESUS\b/', 'DEJESUS', $str) ?? '';
+
+        return trim(preg_replace('/\s+/', ' ', $str) ?? '');
     }
 
-    private function getWordTokens(string $normalizedStr): array
+    /** @return string[] */
+    private function tokens(string $normalized): array
     {
-        $words = explode(' ', $normalizedStr);
-        return array_values(array_filter($words, fn($w) => strlen($w) > 1));
+        return array_values(array_filter(
+            explode(' ', $normalized),
+            fn (string $w) => strlen($w) > 1
+        ));
     }
 
-    private function findApplicant(string $rawName, Collection $applicants): ?Applicant
+    private function tokenMatches(string $a, string $b): bool
     {
-        $targetClean = $this->normalize($rawName);
-        $targetTokens = $this->getWordTokens($targetClean);
-
-        if (empty($targetTokens)) {
-            return null;
+        if ($a === $b) {
+            return true;
         }
 
-        $bestScore = 0;
-        $bestApplicant = null;
+        $len = max(strlen($a), strlen($b));
+
+        if ($len >= 6) {
+            return levenshtein($a, $b) <= 2;
+        }
+
+        if ($len >= 4) {
+            return levenshtein($a, $b) <= 1;
+        }
+
+        return false;
+    }
+
+    private function findApplicant(string $rawName, Collection $applicants): array
+    {
+        $target       = $this->normalize($rawName);
+        $targetTokens = $this->tokens($target);
+
+        if (count($targetTokens) < 2 || ! $this->hasLongToken($targetTokens)) {
+            return ['status' => 'ignored'];
+        }
+
+        $exact   = [];
+        $partial = [];
 
         foreach ($applicants as $app) {
-            $fn = $this->normalize((string) ($app->first_name ?? ''));
-            $ln = $this->normalize((string) ($app->last_name ?? ''));
-            $mn = $this->normalize((string) ($app->middle_name ?? ''));
-
-            if (empty($ln) || empty($fn)) {
-                continue;
-            }
+            $ln = $this->normalize((string) $app->last_name);
+            $fn = $this->normalize((string) $app->first_name);
+            $mn = $this->normalize((string) $app->middle_name);
 
             if (strlen($ln) < 2 || strlen($fn) < 2) {
                 continue;
             }
 
-            $score = 0;
+            $forms = array_values(array_unique(array_filter(array_map(
+                'trim',
+                [
+                    "{$ln} {$fn}",
+                    "{$ln} {$fn} {$mn}",
+                    "{$ln} {$mn} {$fn}",
+                    "{$fn} {$ln}",
+                    "{$fn} {$mn} {$ln}",
+                ]
+            ))));
 
-            $fullName1 = trim("{$ln} {$fn} {$mn}");
-            $fullName2 = trim("{$ln} {$fn}");
-            $fullName3 = trim("{$fn} {$mn} {$ln}");
-            $fullName4 = trim("{$fn} {$ln}");
-
-            if ($targetClean === $fullName1 || $targetClean === $fullName2 || $targetClean === $fullName3 || $targetClean === $fullName4) {
-                return $app;
+            if (in_array($target, $forms, true)) {
+                $exact[] = $app;
+                continue;
             }
 
-            $lnTokens = $this->getWordTokens($ln);
-            $fnTokens = $this->getWordTokens($fn);
-            $mnTokens = $this->getWordTokens($mn);
+            $lnTokens = $this->tokens($ln);
+            $fnTokens = $this->tokens($fn);
 
-            $lnMatches = ! empty($lnTokens) && empty(array_diff($lnTokens, $targetTokens));
-            $fnMatches = ! empty($fnTokens) && count(array_intersect($fnTokens, $targetTokens)) > 0;
+            $lastNameHit  = $lnTokens !== [] && array_diff($lnTokens, $targetTokens) === [];
+            $firstNameHit = array_intersect($fnTokens, $targetTokens) !== [];
 
-            if ($lnMatches && $fnMatches) {
-                $score = 80;
-
-                if (! empty($mnTokens) && count(array_intersect($mnTokens, $targetTokens)) > 0) {
-                    $score += 15;
-                }
-
-                $score += min(strlen($ln), 5);
-            }
-
-            if ($score === 0 && strlen($ln) >= 3 && strlen($fn) >= 3) {
-                if (str_contains($targetClean, $ln) && str_contains($targetClean, $fn)) {
-                    $score = 70;
-                }
-            }
-
-            if ($score > $bestScore) {
-                $bestScore = $score;
-                $bestApplicant = $app;
+            if ($lastNameHit && $firstNameHit) {
+                $partial[] = $app;
             }
         }
 
-        return $bestScore >= 70 ? $bestApplicant : null;
+        $pool = $exact !== [] ? $exact : $partial;
+
+        if ($pool === []) {
+            foreach ($applicants as $app) {
+                $ln = $this->normalize((string) $app->last_name);
+                $fn = $this->normalize((string) $app->first_name);
+
+                if (strlen($ln) < 2 || strlen($fn) < 2) {
+                    continue;
+                }
+
+                $lnTokens = $this->tokens($ln);
+                $fnTokens = $this->tokens($fn);
+
+                $lnHit = false;
+                foreach ($lnTokens as $lt) {
+                    foreach ($targetTokens as $tt) {
+                        if ($this->tokenMatches($lt, $tt)) {
+                            $lnHit = true;
+                            break 2;
+                        }
+                    }
+                }
+
+                $fnHit = false;
+                foreach ($fnTokens as $ft) {
+                    foreach ($targetTokens as $tt) {
+                        if ($this->tokenMatches($ft, $tt)) {
+                            $fnHit = true;
+                            break 2;
+                        }
+                    }
+                }
+
+                if ($lnHit && $fnHit) {
+                    $partial[] = $app;
+                }
+            }
+            $pool = $partial;
+        }
+
+        if (count($pool) === 1) {
+            return ['status' => 'matched', 'applicant' => $pool[0]];
+        }
+
+        if (count($pool) > 1) {
+            return ['status' => 'ambiguous', 'ids' => array_map(fn (Applicant $a) => $a->id, $pool)];
+        }
+
+        return ['status' => 'not_found'];
     }
 
-    private function assignCompanyToApplicant(Applicant $applicant, string $companyName): void
+    private function hasLongToken(array $tokens): bool
     {
-        DB::transaction(function () use ($applicant, $companyName) {
-            $companyName = trim($companyName);
+        foreach ($tokens as $t) {
+            if (strlen($t) >= 3) {
+                return true;
+            }
+        }
 
-            // 1. Find or create Company record
-            $companyId = null;
-            if (class_exists(Company::class)) {
-                try {
-                    $company = Company::firstOrCreate(
-                        ['name' => $companyName],
-                        ['is_active' => true]
-                    );
-                    $companyId = $company->id;
-                } catch (Throwable) {
-                    try {
-                        $company = Company::where('name', $companyName)->first();
-                        $companyId = $company?->id;
-                    } catch (Throwable) {}
+        return false;
+    }
+
+    private function resolveOrCreateCompany(string $companyName): Company
+    {
+        $company = Company::where('name', $companyName)->first();
+        if ($company !== null) {
+            return $company;
+        }
+
+        $base = strtoupper(preg_replace('/[^A-Z0-9]/', '_', $companyName) ?? '');
+        $base = trim(preg_replace('/_+/', '_', $base) ?? '', '_');
+
+        if (strlen($base) < 3) {
+            $base = 'COMP';
+        }
+
+        $base = substr($base, 0, 20);
+        $code = $base;
+        $seq  = 1;
+
+        while (Company::where('code', $code)->exists()) {
+            $code = substr($base, 0, 16) . '_' . $seq;
+            $seq++;
+        }
+
+        $payload = [
+            'code'      => $code,
+            'name'      => $companyName,
+            'country'   => 'Japan',
+            'is_active' => true,
+        ];
+
+        if ($this->defaultCategoryId !== null) {
+            $payload['category_id'] = $this->defaultCategoryId;
+        }
+
+        return Company::create($payload);
+    }
+
+    private function applyCompany(Applicant $applicant, Batch $batch, string $companyName): string
+    {
+        return DB::transaction(function () use ($applicant, $batch, $companyName) {
+            $company = $this->resolveOrCreateCompany($companyName);
+
+            DB::table('applicant_batches')
+                ->where('applicant_id', $applicant->id)
+                ->where('batch_id', $batch->id)
+                ->update([
+                    'deployment_company' => $companyName,
+                    'updated_at'         => now(),
+                ]);
+
+            $internship = ApplicantInternship::query()
+                ->where('applicant_id', $applicant->id)
+                ->latest('id')
+                ->first();
+
+            if ($internship !== null) {
+                $internship->batch_id             = $batch->id;
+                $internship->receiving_company_id = $company->id;
+
+                if ($internship->accepting_company_id === null && $batch->accepting_company_id !== null) {
+                    $internship->accepting_company_id = $batch->accepting_company_id;
                 }
+
+                $internship->save();
+
+                return 'Updated (batch + internship)';
             }
 
-            // 2. Update Applicant table fields
-            $appCols = Schema::getColumnListing($applicant->getTable());
-            $applicantUpdated = false;
+            $program = $batch->internshipProgram;
 
-            $appFields = [
-                'company_id'           => $companyId,
-                'company_name'         => $companyName,
-                'current_company'      => $companyName,
-                'current_company_id'   => $companyId,
-                'receiving_company_id' => $companyId,
-                'deployment_company'   => $companyName,
-            ];
-
-            foreach ($appFields as $col => $val) {
-                if ($val !== null && in_array($col, $appCols, true)) {
-                    $applicant->{$col} = $val;
-                    $applicantUpdated = true;
-                }
+            if ($program === null) {
+                return 'Updated (batch only, no valid program to create internship)';
             }
 
-            if ($applicantUpdated) {
-                $applicant->save();
-            }
+            ApplicantInternship::create([
+                'applicant_id'           => $applicant->id,
+                'batch_id'               => $batch->id,
+                'internship_program_id'  => $program->id,
+                'program_type'           => $program->program_type,
+                'status'                 => InternshipStatus::Pending,
+                'is_current'             => true,
+                'dispatching_company_id' => $program->dispatching_company_id,
+                'accepting_company_id'   => $batch->accepting_company_id ?? $program->accepting_company_id,
+                'receiving_company_id'   => $company->id,
+                'contract_start'         => $batch->contract_start,
+                'contract_end'           => $batch->contract_end,
+                'contract_years'         => $batch->contract_years,
+                'job_description'        => $batch->default_job_description,
+                'place_of_internship'    => $batch->place_of_internship_override,
+                'municipality'           => $batch->municipality,
+                'stipend_amount'         => $batch->stipend_amount,
+                'meal_allowance_amount'  => $batch->meal_allowance_amount,
+                'work_days'              => $batch->work_days,
+                'day_off'                => $batch->day_off,
+                'time_start'             => $batch->time_start,
+                'time_end'               => $batch->time_end,
+                'lunch_break'            => $batch->lunch_break,
+            ]);
 
-            // 3. Update Applicant Batches (deployment_company)
-            $latestBatchId = null;
-            if (Schema::hasTable('applicant_batches')) {
-                $batchCols = Schema::getColumnListing('applicant_batches');
-                $batchUpdates = [];
-
-                if (in_array('deployment_company', $batchCols, true)) {
-                    $batchUpdates['deployment_company'] = $companyName;
-                }
-                if (in_array('company_id', $batchCols, true) && $companyId) {
-                    $batchUpdates['company_id'] = $companyId;
-                }
-
-                if (! empty($batchUpdates)) {
-                    DB::table('applicant_batches')
-                        ->where('applicant_id', $applicant->id)
-                        ->update($batchUpdates);
-                }
-
-                $latestBatchId = DB::table('applicant_batches')
-                    ->where('applicant_id', $applicant->id)
-                    ->latest('id')
-                    ->value('batch_id');
-            }
-
-            // 4. Create or Update Applicant Internship (applicant_internships)
-            if (Schema::hasTable('applicant_internships')) {
-                $internCols = Schema::getColumnListing('applicant_internships');
-
-                $internship = null;
-                if (class_exists(ApplicantInternship::class)) {
-                    $internship = ApplicantInternship::where('applicant_id', $applicant->id)->latest('id')->first();
-                }
-
-                if ($internship) {
-                    // Update existing internship
-                    if (in_array('company_id', $internCols, true) && $companyId) {
-                        $internship->company_id = $companyId;
-                    }
-                    if (in_array('host_company_id', $internCols, true) && $companyId) {
-                        $internship->host_company_id = $companyId;
-                    }
-                    if (in_array('company_name', $internCols, true)) {
-                        $internship->company_name = $companyName;
-                    }
-                    if (in_array('batch_id', $internCols, true) && $latestBatchId && empty($internship->batch_id)) {
-                        $internship->batch_id = $latestBatchId;
-                    }
-                    $internship->save();
-                } else {
-                    // CREATE a new internship record if none exists
-                    $newInternData = [
-                        'applicant_id' => $applicant->id,
-                        'created_at'   => now(),
-                        'updated_at'   => now(),
-                    ];
-
-                    if (in_array('company_id', $internCols, true) && $companyId) {
-                        $newInternData['company_id'] = $companyId;
-                    }
-                    if (in_array('host_company_id', $internCols, true) && $companyId) {
-                        $newInternData['host_company_id'] = $companyId;
-                    }
-                    if (in_array('company_name', $internCols, true)) {
-                        $newInternData['company_name'] = $companyName;
-                    }
-                    if (in_array('batch_id', $internCols, true) && $latestBatchId) {
-                        $newInternData['batch_id'] = $latestBatchId;
-                    }
-                    if (in_array('status', $internCols, true)) {
-                        $newInternData['status'] = 'deployed';
-                    }
-                    if (in_array('internship_status', $internCols, true)) {
-                        $newInternData['internship_status'] = 'deployed';
-                    }
-                    if (in_array('country', $internCols, true)) {
-                        $newInternData['country'] = 'Japan';
-                    }
-
-                    if (class_exists(ApplicantInternship::class)) {
-                        try {
-                            ApplicantInternship::create($newInternData);
-                        } catch (Throwable) {
-                            DB::table('applicant_internships')->insert($newInternData);
-                        }
-                    } else {
-                        DB::table('applicant_internships')->insert($newInternData);
-                    }
-                }
-            }
+            return 'Updated (batch + created internship)';
         });
     }
 }
