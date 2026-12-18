@@ -74,21 +74,25 @@ class ImportBatch47ApplicantsSeeder extends Seeder
                 $sanitizedFirst = strtolower(preg_replace('/[^a-z0-9]/i', '', $parsedName['first_name']));
                 $sanitizedLast  = strtolower(preg_replace('/[^a-z0-9]/i', '', $parsedName['last_name']));
                 $cleanPassport  = strtolower(preg_replace('/[^a-z0-9]/i', '', $passportNumber));
-                
+
                 $placeholderEmail = !empty($cleanPassport)
                     ? "{$sanitizedFirst}.{$sanitizedLast}.{$cleanPassport}@batch47.tricastle.ph"
                     : "{$sanitizedFirst}.{$sanitizedLast}." . substr(md5($rawName), 0, 6) . "@batch47.tricastle.ph";
 
-                // Find or Create Applicant
-                $applicantQuery = Applicant::query();
+                // Find or Create Applicant (match by passport and name)
+                $applicant = null;
+
                 if (!empty($passportNumber)) {
-                    $applicantQuery->where('passport_number', $passportNumber);
-                } else {
-                    $applicantQuery->where('first_name', $parsedName['first_name'])
-                                  ->where('last_name', $parsedName['last_name']);
+                    $applicant = Applicant::where('passport_number', $passportNumber)
+                        ->where('last_name', $parsedName['last_name'])
+                        ->first();
                 }
 
-                $applicant = $applicantQuery->first();
+                if (!$applicant) {
+                    $applicant = Applicant::where('first_name', $parsedName['first_name'])
+                        ->where('last_name', $parsedName['last_name'])
+                        ->first();
+                }
 
                 if (!$applicant) {
                     $applicant = Applicant::create([
