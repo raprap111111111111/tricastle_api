@@ -10,28 +10,49 @@ use App\Models\BatchGroup;
 use Carbon\Carbon;
 use Illuminate\Database\Seeder;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 
 class ImportBatch47ApplicantsSeeder extends Seeder
 {
     public function run(): void
     {
         DB::transaction(function () {
-            // 1. Find or Create Batch 47 with ONGOING status
-            $batch = Batch::updateOrCreate(
-                ['batch_number' => '47'],
-                [
-                    'name'            => 'Batch 47',
-                    'country'         => 'Japan',
-                    'status'          => BatchStatus::ONGOING,
-                    'is_active'       => true,
-                    'deployment_date' => null,
-                    'description'     => 'TITP / SSW Trainees for Batch 47',
-                ]
-            );
+            // ── 1. Clean up existing Batch 47 records to start completely fresh ──
+            $existingBatch = Batch::where('batch_number', '47')
+                ->orWhere('id', 226)
+                ->orWhere('name', 'Batch 47')
+                ->first();
 
-            $this->command?->info("Using Batch #{$batch->batch_number} (ID: {$batch->id}) with status: {$batch->status->label()}");
+            if ($existingBatch) {
+                $applicantIds = DB::table('applicant_batches')
+                    ->where('batch_id', $existingBatch->id)
+                    ->pluck('applicant_id');
 
-            // 2. Create or Get Groups (GROUP 1, GROUP 2, GROUP 3)
+                DB::table('applicant_batches')->where('batch_id', $existingBatch->id)->delete();
+                BatchGroup::where('batch_id', $existingBatch->id)->delete();
+
+                Applicant::withTrashed()
+                    ->whereIn('id', $applicantIds)
+                    ->orWhere('email', 'LIKE', '%@batch47.tricastle.ph')
+                    ->forceDelete();
+
+                $existingBatch->delete();
+            }
+
+            // ── 2. Create Fresh Batch 47 ──────────────────────────────────────
+            $batch = Batch::create([
+                'batch_number'    => '47',
+                'name'            => 'Batch 47',
+                'country'         => 'Japan',
+                'status'          => BatchStatus::ONGOING,
+                'is_active'       => true,
+                'deployment_date' => null,
+                'description'     => 'TITP / SSW Trainees for Batch 47',
+            ]);
+
+            $this->command?->info("Created fresh Batch #{$batch->batch_number} (ID: {$batch->id})");
+
+            // ── 3. Create Groups ──────────────────────────────────────────────
             $groupDefinitions = [
                 'GROUP 1' => ['color' => '#2563EB', 'max_slots' => 60],
                 'GROUP 2' => ['color' => '#16A34A', 'max_slots' => 60],
@@ -40,23 +61,19 @@ class ImportBatch47ApplicantsSeeder extends Seeder
 
             $groups = [];
             foreach ($groupDefinitions as $groupName => $config) {
-                $groups[$groupName] = BatchGroup::firstOrCreate(
-                    [
-                        'batch_id' => $batch->id,
-                        'name'     => $groupName,
-                    ],
-                    [
-                        'color'     => $config['color'],
-                        'max_slots' => $config['max_slots'],
-                    ]
-                );
+                $groups[$groupName] = BatchGroup::create([
+                    'batch_id'  => $batch->id,
+                    'name'      => $groupName,
+                    'color'     => $config['color'],
+                    'max_slots' => $config['max_slots'],
+                ]);
             }
 
-            // 3. Raw Data
+            // ── 4. Import all 153 Applicants ──────────────────────────────────
             $records = $this->getBatch47Data();
             $importedCount = 0;
 
-            foreach ($records as $row) {
+            foreach ($records as $index => $row) {
                 $passportNumber = trim($row['passport_number'] ?? '');
                 $rawName        = trim($row['name'] ?? '');
                 $groupKey       = strtoupper(trim($row['group'] ?? 'GROUP 1'));
@@ -70,80 +87,48 @@ class ImportBatch47ApplicantsSeeder extends Seeder
                 $dateOfIssue = $this->parseDate($row['date_of_issue'] ?? null);
                 $validUntil  = $this->parseDate($row['valid_until'] ?? null);
 
-                // Generate clean, collision-free placeholder email
-                $sanitizedFirst = strtolower(preg_replace('/[^a-z0-9]/i', '', $parsedName['first_name']));
-                $sanitizedLast  = strtolower(preg_replace('/[^a-z0-9]/i', '', $parsedName['last_name']));
-                $cleanPassport  = strtolower(preg_replace('/[^a-z0-9]/i', '', $passportNumber));
+                // Collision-proof email
+                $sanitizedFirst   = strtolower(preg_replace('/[^a-z0-9]/i', '', $parsedName['first_name']));
+                $sanitizedLast    = strtolower(preg_replace('/[^a-z0-9]/i', '', $parsedName['last_name']));
+                $uniqueNumber     = str_pad($index + 1, 3, '0', STR_PAD_LEFT);
+                $placeholderEmail = "{$sanitizedFirst}.{$sanitizedLast}.{$uniqueNumber}@batch47.tricastle.ph";
 
-                $placeholderEmail = !empty($cleanPassport)
-                    ? "{$sanitizedFirst}.{$sanitizedLast}.{$cleanPassport}@batch47.tricastle.ph"
-                    : "{$sanitizedFirst}.{$sanitizedLast}." . substr(md5($rawName), 0, 6) . "@batch47.tricastle.ph";
+                // Create applicant
+                $applicant = Applicant::create([
+                    'applicant_code'            => Applicant::generateUniqueCode(),
+                    'first_name'                => $parsedName['first_name'],
+                    'middle_name'               => $parsedName['middle_name'],
+                    'last_name'                 => $parsedName['last_name'],
+                    'suffix'                    => $parsedName['suffix'],
+                    'email'                     => $placeholderEmail,
+                    'birthplace'                => trim($row['place_of_birth'] ?? ''),
+                    'passport_number'           => $passportNumber ?: null,
+                    'passport_issue_date'       => $dateOfIssue,
+                    'passport_expiry'           => $validUntil,
+                    'passport_expiration_date'  => $validUntil,
+                    'applied_position'          => 'Technical Intern Trainee',
+                    'status'                    => ApplicantStatus::FinalList,
+                    'final_listed_at'           => now(),
+                    'willing_to_be_deployed'    => true,
+                    'japan_deployment_ready'    => true,
+                ]);
 
-                // Find or Create Applicant (match by passport and name)
-                $applicant = null;
-
-                if (!empty($passportNumber)) {
-                    $applicant = Applicant::where('passport_number', $passportNumber)
-                        ->where('last_name', $parsedName['last_name'])
-                        ->first();
-                }
-
-                if (!$applicant) {
-                    $applicant = Applicant::where('first_name', $parsedName['first_name'])
-                        ->where('last_name', $parsedName['last_name'])
-                        ->first();
-                }
-
-                if (!$applicant) {
-                    $applicant = Applicant::create([
-                        'first_name'                => $parsedName['first_name'],
-                        'middle_name'               => $parsedName['middle_name'],
-                        'last_name'                 => $parsedName['last_name'],
-                        'suffix'                    => $parsedName['suffix'],
-                        'email'                     => $placeholderEmail,
-                        'birthplace'                => trim($row['place_of_birth'] ?? ''),
-                        'passport_number'           => $passportNumber ?: null,
-                        'passport_issue_date'       => $dateOfIssue,
-                        'passport_expiry'           => $validUntil,
-                        'passport_expiration_date'  => $validUntil,
-                        'applied_position'          => 'Technical Intern Trainee',
-                        'status'                    => ApplicantStatus::FinalList,
-                        'final_listed_at'           => now(),
-                        'willing_to_be_deployed'    => true,
-                        'japan_deployment_ready'    => true,
-                    ]);
-                } else {
-                    $applicant->update([
-                        'status'                    => ApplicantStatus::FinalList,
-                        'final_listed_at'           => $applicant->final_listed_at ?: now(),
-                        'birthplace'                => $applicant->birthplace ?: trim($row['place_of_birth'] ?? ''),
-                        'passport_number'           => $applicant->passport_number ?: $passportNumber,
-                        'passport_issue_date'       => $applicant->passport_issue_date ?: $dateOfIssue,
-                        'passport_expiry'           => $applicant->passport_expiry ?: $validUntil,
-                        'passport_expiration_date'  => $applicant->passport_expiration_date ?: $validUntil,
-                    ]);
-                }
-
-                // 4. Attach to Batch & Batch Group
-                DB::table('applicant_batches')->updateOrInsert(
-                    [
-                        'applicant_id' => $applicant->id,
-                        'batch_id'     => $batch->id,
-                    ],
-                    [
-                        'batch_group_id' => $targetGroup->id,
-                        'status'         => 'accepted',
-                        'assigned_at'    => now(),
-                        'accepted_at'    => now(),
-                        'updated_at'     => now(),
-                        'created_at'     => now(),
-                    ]
-                );
+                // Attach to Batch & Group via pivot table
+                DB::table('applicant_batches')->insert([
+                    'applicant_id'   => $applicant->id,
+                    'batch_id'       => $batch->id,
+                    'batch_group_id' => $targetGroup->id,
+                    'status'         => 'accepted',
+                    'assigned_at'    => now(),
+                    'accepted_at'    => now(),
+                    'created_at'     => now(),
+                    'updated_at'     => now(),
+                ]);
 
                 $importedCount++;
             }
 
-            $this->command?->info("Successfully imported and assigned {$importedCount} Final List applicants into Batch 47 groups.");
+            $this->command?->info("Successfully imported all {$importedCount} applicants into Batch #{$batch->batch_number} (ID: {$batch->id}).");
         });
     }
 
@@ -212,7 +197,7 @@ class ImportBatch47ApplicantsSeeder extends Seeder
     private function getBatch47Data(): array
     {
         return [
-            // ── GROUP 1 ────────────────────────────────────────────────────────
+            // ── GROUP 1 (51 records) ──────────────────────────────────────────
             ['name' => 'ACOSTA, CLOUIE NMN', 'passport_number' => 'P3154551C', 'place_of_birth' => 'MURCIA NEG OCC', 'date_of_issue' => '03 FEB 2023', 'valid_until' => '02 FEB 2033', 'group' => 'GROUP 1'],
             ['name' => 'ARMAMENTO, MARK ANTHONY DEQUITO', 'passport_number' => 'P2331314D', 'place_of_birth' => 'MURCIA NEG OCC', 'date_of_issue' => '16 JUN 2026', 'valid_until' => '15 JUN 2036', 'group' => 'GROUP 1'],
             ['name' => 'ARTIGOSA, CLARENCE TUBAL', 'passport_number' => 'P2331312D', 'place_of_birth' => 'MURCIA NEG OCC', 'date_of_issue' => '16 JUN 2026', 'valid_until' => '15 JUN 2036', 'group' => 'GROUP 1'],
@@ -265,7 +250,7 @@ class ImportBatch47ApplicantsSeeder extends Seeder
             ['name' => 'YANSON, JERRY DUMALAY', 'passport_number' => 'P2345930D', 'place_of_birth' => 'MURCIA NEG OCC', 'date_of_issue' => '17 JUN 2026', 'valid_until' => '16 JUN 2036', 'group' => 'GROUP 1'],
             ['name' => 'ZAMORAGA, SAMMY JOHN CANTANILLA', 'passport_number' => 'P6619090C', 'place_of_birth' => 'SIPALAY NEG. OCC.', 'date_of_issue' => '06 MAR 2024', 'valid_until' => '05 MAR 2034', 'group' => 'GROUP 1'],
 
-            // ── GROUP 2 ────────────────────────────────────────────────────────
+            // ── GROUP 2 (52 records) ──────────────────────────────────────────
             ['name' => 'ACUPAN, JAY SADIO', 'passport_number' => 'P1712741D', 'place_of_birth' => 'MURCIA, NEG. OCC.', 'date_of_issue' => '19 MAR 2026', 'valid_until' => '18 MAR 2036', 'group' => 'GROUP 2'],
             ['name' => 'ALLES, LODER VENIEGAS', 'passport_number' => 'P1550178D', 'place_of_birth' => 'PULUPANDAN NEG OCC', 'date_of_issue' => '20 FEB 2026', 'valid_until' => '19 FEB 2036', 'group' => 'GROUP 2'],
             ['name' => 'ALVAREZ, AIKENS CORDOVA', 'passport_number' => 'P2482661D', 'place_of_birth' => 'BAGO CITY', 'date_of_issue' => '04 JUL 2026', 'valid_until' => '03 JUL 2036', 'group' => 'GROUP 2'],
@@ -319,7 +304,7 @@ class ImportBatch47ApplicantsSeeder extends Seeder
             ['name' => 'SUMADIA, JAN FREDERICK DE LA TORRE', 'passport_number' => 'P2218818D', 'place_of_birth' => 'MURCIA, NEG. OCC.', 'date_of_issue' => '27 MAY 2026', 'valid_until' => '26 MAY 2036', 'group' => 'GROUP 2'],
             ['name' => 'YANSON, JETRO NMN', 'passport_number' => 'P2505578D', 'place_of_birth' => 'MURCIA, NEG. OCC.', 'date_of_issue' => '06 JUL 2026', 'valid_until' => '05 JUL 2036', 'group' => 'GROUP 2'],
 
-            // ── GROUP 3 ────────────────────────────────────────────────────────
+            // ── GROUP 3 (50 records) ──────────────────────────────────────────
             ['name' => 'ABAS, EPIFANIO GALVEZ', 'passport_number' => 'P2237461D', 'place_of_birth' => 'ILOG NEG OCC', 'date_of_issue' => '27 MAY 2026', 'valid_until' => '31 MAY 2036', 'group' => 'GROUP 3'],
             ['name' => 'ABASOLA, FRANCE VILLA', 'passport_number' => 'P2683632D', 'place_of_birth' => 'MURCIA, NEG. OCC.', 'date_of_issue' => '22 JUL 2026', 'valid_until' => '21 JUL 2036', 'group' => 'GROUP 3'],
             ['name' => 'ARCILLAS, JAKE FRANCISCO', 'passport_number' => 'P2344202D', 'place_of_birth' => 'CASTELLANA NEG OCC', 'date_of_issue' => '17 JUN 2026', 'valid_until' => '16 JUN 2036', 'group' => 'GROUP 3'],
