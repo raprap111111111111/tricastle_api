@@ -4,7 +4,6 @@ namespace App\Domain\Applicant\Services;
 
 use App\Models\Applicant;
 use Illuminate\Database\Eloquent\Collection as EloquentCollection;
-use Illuminate\Support\Facades\DB;
 
 class DuplicateDetectionService
 {
@@ -169,32 +168,25 @@ class DuplicateDetectionService
         ?int    $excludeId = null,
     ): EloquentCollection {
         $query = Applicant::query()
-            ->where(DB::raw('LOWER(first_name)'), strtolower(trim($firstName)))
-            ->where(DB::raw('LOWER(last_name)'), strtolower(trim($lastName)));
+            ->select(['id', 'applicant_code', 'first_name', 'last_name', 'email', 'status', 'passport_number', 'created_at'])
+            ->where('first_name', trim($firstName))
+            ->where('last_name', trim($lastName));
 
-        if ($middleName !== null && $middleName !== '') {
-            $query->where(
-                DB::raw('LOWER(COALESCE(middle_name, ""))'),
-                strtolower(trim($middleName))
-            );
+        if (!empty($middleName)) {
+            $query->where('middle_name', trim($middleName));
         }
 
         if ($excludeId !== null) {
             $query->where('id', '!=', $excludeId);
         }
 
-        $query->whereHas('batches', function ($q) use ($batchId) {
-            $q->where('batches.id', $batchId);
+        $query->whereHas('applicantBatches', function ($q) use ($batchId) {
+            $q->where('batch_id', $batchId);
         });
 
         return $query->get();
     }
 
-    /**
-     * Find applicants with the same full name and date of birth.
-     *
-     * @return EloquentCollection<int, Applicant>
-     */
     private function findByNameAndBirthdate(
         string $firstName,
         string $lastName,
@@ -202,9 +194,10 @@ class DuplicateDetectionService
         ?int   $excludeId = null,
     ): EloquentCollection {
         $query = Applicant::query()
-            ->where(DB::raw('LOWER(first_name)'), strtolower(trim($firstName)))
-            ->where(DB::raw('LOWER(last_name)'), strtolower(trim($lastName)))
-            ->whereDate('date_of_birth', $birthdate);
+            ->select(['id', 'applicant_code', 'first_name', 'last_name', 'email', 'status', 'passport_number', 'created_at'])
+            ->where('first_name', trim($firstName))
+            ->where('last_name', trim($lastName))
+            ->where('date_of_birth', $birthdate);
 
         if ($excludeId !== null) {
             $query->where('id', '!=', $excludeId);

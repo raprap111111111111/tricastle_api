@@ -6,14 +6,18 @@ use App\Domain\Portal\DTOs\PublicRegisterApplicantDTO;
 use App\Enums\ApplicantStatus;
 use App\Models\Applicant;
 use App\Models\ApplicantPortalAccount;
+use App\Models\DocumentType;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Str;
 
 class PublicRegisterApplicantAction
 {
     public function execute(PublicRegisterApplicantDTO $dto): array
     {
         return DB::transaction(function () use ($dto) {
-            // 1. Create Applicant with full public registration profile
+            // 1. Create Core Applicant
             $applicant = Applicant::create([
                 'status'                         => ApplicantStatus::SelfRegistered,
                 'created_by'                     => null,
@@ -22,24 +26,25 @@ class PublicRegisterApplicantAction
                 'last_name'                      => $dto->lastName,
                 'suffix'                         => $dto->suffix,
                 'date_of_birth'                  => $dto->dateOfBirth,
-                'birthplace'                     => $dto->birthplace,
+                'birthplace'                     => $dto->birthplace ?? 'Philippines',
                 'religion'                       => $dto->religion,
                 'nationality'                    => $dto->nationality ?? 'Filipino',
                 'gender'                         => $dto->gender,
                 'civil_status'                   => $dto->civilStatus,
                 'number_of_children'             => $dto->numberOfChildren ?? 0,
+                'english_proficiency_pct'        => $dto->englishProficiencyPct ?? 0,
                 'phone'                          => $dto->phone,
                 'mobile'                         => $dto->mobile,
                 'email'                          => $dto->email,
                 'facebook_url'                   => $dto->facebookUrl,
 
-                // Physical
+                // Physical Metrics
                 'height_cm'                      => $dto->heightCm,
                 'weight_kg'                      => $dto->weightKg,
                 'dominant_hand'                  => $dto->dominantHand,
                 'blood_type'                     => $dto->bloodType,
 
-                // Address
+                // Addresses
                 'current_address'                => $dto->currentAddress,
                 'permanent_address'              => $dto->permanentAddress,
                 'city'                           => $dto->city,
@@ -48,16 +53,18 @@ class PublicRegisterApplicantAction
 
                 // Passport & IDs
                 'passport_number'                => $dto->passportNumber,
-                'passport_issue_date'            => $dto->passportIssueDate,       // 👈 ADDED HERE
+                'passport_issue_date'            => $dto->passportIssueDate,
                 'passport_expiry'                => $dto->passportExpiry,
-                'passport_issuing_office_id'     => $dto->passportIssuingOfficeId, // 👈 ADDED HERE
+                'passport_issuing_office_id'     => $dto->passportIssuingOfficeId,
                 'sss_number'                     => $dto->sssNumber,
                 'tin_number'                     => $dto->tinNumber,
                 'philhealth_number'              => $dto->philhealthNumber,
                 'pagibig_number'                 => $dto->pagibigNumber,
 
-                // Position & Deployment
-                'applied_position'               => $dto->appliedPosition,
+                // AIS Position & Trade Test
+                'applied_position'               => $dto->appliedPosition ?? 'Trainee',
+                'trade_test_try'                 => $dto->tradeTestTry ?? '1st',
+                'trade_test_date'                => $dto->tradeTestDate,
                 'skill_category'                 => $dto->skillCategory,
                 'trade_or_occupation'            => $dto->tradeOrOccupation,
                 'understands_basic_english'      => $dto->understandsBasicEnglish ?? true,
@@ -72,27 +79,69 @@ class PublicRegisterApplicantAction
                 'ssw_eligible'                   => $dto->sswEligible ?? false,
                 'expected_salary'                => $dto->expectedSalary,
                 'expected_salary_currency'       => $dto->expectedSalaryCurrency ?? 'JPY',
-
-                // Family
-                'father_name'                    => $dto->fatherName,
-                'father_occupation'              => $dto->fatherOccupation,
-                'father_contact'                 => $dto->fatherContact,
-                'mother_name'                    => $dto->motherName,
-                'mother_occupation'              => $dto->motherOccupation,
-                'mother_contact'                 => $dto->motherContact,
-                'spouse_name'                    => $dto->spouseName,
-                'spouse_occupation'              => $dto->spouseOccupation,
-                'spouse_contact'                 => $dto->spouseContact,
-
-                // Emergency Contact
-                'emergency_contact_name'         => $dto->emergencyContactName,
-                'emergency_contact_relationship' => $dto->emergencyContactRelationship,
-                'emergency_contact_phone'        => $dto->emergencyContactPhone,
-                'emergency_contact_address'      => $dto->emergencyContactAddress,
             ]);
 
+            // 2. Save Lifestyle Habits
+            $lifestyleData = is_array($dto->lifestyle) ? $dto->lifestyle : [];
+            if ($dto->isSmoking !== null) {
+                $lifestyleData['is_smoking'] = (bool) $dto->isSmoking;
+            }
+            if (!empty($dto->smokingFrequency)) {
+                $lifestyleData['smoking_frequency'] = $dto->smokingFrequency;
+            }
+            if ($dto->isDrinkingAlcohol !== null) {
+                $lifestyleData['is_drinking_alcohol'] = (bool) $dto->isDrinkingAlcohol;
+            }
+            if (!empty($dto->drinkingFrequency)) {
+                $lifestyleData['drinking_frequency'] = $dto->drinkingFrequency;
+            }
 
-            // 2. Save Relational Child Records
+            if (!empty($lifestyleData)) {
+                $applicant->lifestyle()->create($lifestyleData);
+            }
+
+            // 3. Save Family Background
+            $familyData = array_filter([
+                'father_name'        => $dto->fatherName,
+                'father_occupation'  => $dto->fatherOccupation,
+                'father_contact'     => $dto->fatherContact,
+                'mother_name'        => $dto->motherName,
+                'mother_occupation'  => $dto->motherOccupation,
+                'mother_contact'     => $dto->motherContact,
+                'spouse_name'        => $dto->spouseName,
+                'spouse_occupation'  => $dto->spouseOccupation,
+                'spouse_contact'     => $dto->spouseContact,
+                'spouse_salary'      => $dto->spouseSalary,
+                'spouse_salary_unit' => $dto->spouseSalaryUnit ?? 'per_month',
+            ], fn($v) => !is_null($v));
+
+            if (!empty($familyData)) {
+                $familyCols = Schema::getColumnListing('applicant_family');
+                $validFamilyData = array_intersect_key($familyData, array_flip($familyCols));
+                if (!empty($validFamilyData)) {
+                    $applicant->family()->create($validFamilyData);
+                }
+            }
+
+            // 4. Upload & Link 2x2 ID Photo
+            if ($dto->idPhoto) {
+                $docTypeId = DocumentType::whereIn('code', ['ID_PHOTO', 'id_photo'])
+                    ->orWhere('name', 'like', '%2x2%')
+                    ->value('id');
+
+                $filePath = $dto->idPhoto->store("applicants/{$applicant->id}/documents", 'public');
+
+                $applicant->documents()->create([
+                    'document_type_id'   => $docTypeId,
+                    'file_path'          => $filePath,
+                    'file_name'          => $dto->idPhoto->getClientOriginalName(),
+                    'file_size'          => $dto->idPhoto->getSize(),
+                    'mime_type'          => $dto->idPhoto->getMimeType(),
+                    'is_current_version' => true,
+                ]);
+            }
+
+            // 5. Save Relational Child Records
             if (!empty($dto->educations)) {
                 $applicant->educations()->createMany($dto->educations);
             }
@@ -101,20 +150,21 @@ class PublicRegisterApplicantAction
                 $applicant->employments()->createMany($dto->employments);
             }
 
-            if (!empty($dto->lifestyle)) {
-                $applicant->lifestyle()->create($dto->lifestyle);
-            }
-
             if (!empty($dto->tattoos)) {
                 $applicant->tattoos()->createMany($dto->tattoos);
             }
 
+            if (!empty($dto->japanContacts)) {
+                $applicant->japanContacts()->createMany($dto->japanContacts);
+            }
 
-            // 3. Create Portal Account (status: disabled prevents login until staff accepts)
+            // 6. Create Portal Account
+            $password = !empty($dto->password) ? $dto->password : Str::random(12);
+
             $account = ApplicantPortalAccount::create([
                 'applicant_id' => $applicant->id,
-                'email'        => $dto->email,
-                'password'     => $dto->password,
+                'email'        => strtolower($dto->email),
+                'password'     => Hash::make($password),
                 'status'       => 'disabled',
             ]);
 

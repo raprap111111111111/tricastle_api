@@ -8,7 +8,6 @@ use Illuminate\Database\Eloquent\Casts\Attribute;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
-use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\HasOne;
 use Illuminate\Database\Eloquent\SoftDeletes;
@@ -89,33 +88,16 @@ class Applicant extends Model
         'titp_occupation',
         'ssw_eligible',
 
-        // ── Salary ────────────────────────────────────────────────────────
+        // ── Salary / Present Job ──────────────────────────────────────────
         'expected_salary',
         'expected_salary_currency',
         'current_salary',
         'current_salary_currency',
 
-        // ── Family (Legacy / Flat fields) ─────────────────────────────────
-        'father_name',
-        'father_occupation',
-        'father_contact',
-        'mother_name',
-        'mother_occupation',
-        'mother_contact',
-        'spouse_name',
-        'spouse_occupation',
-        'spouse_contact',
-
-        // ── Emergency Contact ─────────────────────────────────────────────
-        'emergency_contact_name',
-        'emergency_contact_relationship',
-        'emergency_contact_phone',
-        'emergency_contact_address',
-
         // ── Application Status & Staff Notes ──────────────────────────────
         'status',
         'rejection_reason',
-        'remarks', 
+        'remarks',
         'final_listed_at',
         'rejected_at',
 
@@ -128,8 +110,6 @@ class Applicant extends Model
         'reviewed_by',
         'created_by',
     ];
-
-    protected $with = [];
 
     protected $casts = [
         // ── Dates ─────────────────────────────────────────────────────────
@@ -173,10 +153,6 @@ class Applicant extends Model
         'registered_at',
     ];
 
-    // ═══════════════════════════════════════════════════════
-    // Spatie Activity Log
-    // ═══════════════════════════════════════════════════════
-
     public function getActivitylogOptions(): LogOptions
     {
         return LogOptions::defaults()
@@ -187,25 +163,12 @@ class Applicant extends Model
                 'suffix',
                 'email',
                 'status',
-                'passport_number',
-                'passport_issuing_office_id',
-                'rejection_reason',
-                'remarks', 
+                'applied_position',
                 'assigned_staff_id',
             ])
             ->logOnlyDirty()
             ->dontLogEmptyChanges()
-            ->useLogName('Applicant')
-            ->setDescriptionForEvent(function (string $event) {
-                $code = $this->applicant_code ?? 'unknown';
-                $name = trim("{$this->first_name} {$this->last_name}");
-                return match ($event) {
-                    'created' => "Created applicant {$code} ({$name})",
-                    'updated' => "Updated applicant {$code}",
-                    'deleted' => "Deleted applicant {$code}",
-                    default   => "Applicant {$code} was {$event}",
-                };
-            });
+            ->useLogName('Applicant');
     }
 
     protected static function booted(): void
@@ -218,24 +181,26 @@ class Applicant extends Model
         });
     }
 
-    public static function generateUniqueCode(): string
+        public static function generateUniqueCode(): string
     {
         $year   = now()->format('Y');
         $prefix = "TC-{$year}-";
 
+        // Fast indexed query: alphabetical sort on fixed-width zero-padded code matches numeric sort
         $lastCode = static::withTrashed()
             ->where('applicant_code', 'LIKE', $prefix . '%')
-            ->orderByRaw('CAST(SUBSTRING(applicant_code, ' . (strlen($prefix) + 1) . ') AS UNSIGNED) DESC')
+            ->orderBy('applicant_code', 'desc')
             ->value('applicant_code');
 
         $nextNumber = 1;
-        if ($lastCode) {
+        if ($lastCode && str_starts_with($lastCode, $prefix)) {
             $lastNumber = (int) substr($lastCode, strlen($prefix));
             $nextNumber = $lastNumber + 1;
         }
 
         $code = sprintf('%s%05d', $prefix, $nextNumber);
 
+        // Guard against concurrency collisions
         while (static::withTrashed()->where('applicant_code', $code)->exists()) {
             $nextNumber++;
             $code = sprintf('%s%05d', $prefix, $nextNumber);
@@ -278,13 +243,12 @@ class Applicant extends Model
     {
         return Attribute::make(
             get: function () {
-                // Safeguard against N+1 lazy loading
                 if (!$this->relationLoaded('currentDocuments')) {
                     return null;
                 }
 
                 $idPhotoDoc = $this->currentDocuments
-                    ->first(fn($doc) => $doc->relationLoaded('documentType') && $doc->documentType?->code === 'ID_PHOTO');
+                    ->first(fn($doc) => $doc->relationLoaded('documentType') && in_array($doc->documentType?->code, ['ID_PHOTO', 'id_photo']));
 
                 if ($idPhotoDoc && $idPhotoDoc->file_path) {
                     return asset('storage/' . ltrim($idPhotoDoc->file_path, '/'));
@@ -299,19 +263,14 @@ class Applicant extends Model
     // Relationships
     // ═══════════════════════════════════════════════════════
 
-    public function passportIssuingOffice(): BelongsTo
+    public function lifestyle(): HasOne
     {
-        return $this->belongsTo(PassportIssuingOffice::class, 'passport_issuing_office_id');
+        return $this->hasOne(ApplicantLifestyle::class);
     }
 
-    public function passportOffice(): BelongsTo
+    public function applicantBatches(): HasMany
     {
-        return $this->passportIssuingOffice();
-    }
-
-    public function guarantors(): HasMany
-    {
-        return $this->hasMany(ApplicantGuarantor::class)->orderBy('sequence');
+        return $this->hasMany(ApplicantBatch::class, 'applicant_id');
     }
 
     public function family(): HasOne
@@ -319,9 +278,44 @@ class Applicant extends Model
         return $this->hasOne(ApplicantFamily::class);
     }
 
+    public function tattoos(): HasMany
+    {
+        return $this->hasMany(ApplicantTattoo::class);
+    }
+
+    public function passportOffice(): BelongsTo
+    {
+        return $this->belongsTo(PassportIssuingOffice::class, 'passport_issuing_office_id');
+    }
+
     public function japanContacts(): HasMany
     {
         return $this->hasMany(ApplicantJapanContact::class);
+    }
+
+    public function educations(): HasMany
+    {
+        return $this->hasMany(ApplicantEducation::class)->orderBy('year_started', 'desc');
+    }
+
+    public function employments(): HasMany
+    {
+        return $this->hasMany(ApplicantEmployment::class)->orderBy('date_started', 'desc');
+    }
+
+    public function documents(): HasMany
+    {
+        return $this->hasMany(ApplicantDocument::class);
+    }
+
+    public function currentDocuments(): HasMany
+    {
+        return $this->hasMany(ApplicantDocument::class)->where('is_current_version', true);
+    }
+
+    public function portalAccount(): HasOne
+    {
+        return $this->hasOne(ApplicantPortalAccount::class);
     }
 
     public function assignedStaff(): BelongsTo
@@ -337,68 +331,5 @@ class Applicant extends Model
     public function creator(): BelongsTo
     {
         return $this->belongsTo(User::class, 'created_by');
-    }
-
-    public function lifestyle(): HasOne
-    {
-        return $this->hasOne(ApplicantLifestyle::class);
-    }
-
-    public function tattoos(): HasMany
-    {
-        return $this->hasMany(ApplicantTattoo::class);
-    }
-
-    public function educations(): HasMany
-    {
-        return $this->hasMany(ApplicantEducation::class);
-    }
-
-    public function employments(): HasMany
-    {
-        return $this->hasMany(ApplicantEmployment::class);
-    }
-
-    public function documents(): HasMany
-    {
-        return $this->hasMany(ApplicantDocument::class);
-    }
-
-    public function currentDocuments(): HasMany
-    {
-        return $this->hasMany(ApplicantDocument::class)
-            ->where('is_current_version', true);
-    }
-
-    public function applicantBatches(): HasMany
-    {
-        return $this->hasMany(ApplicantBatch::class);
-    }
-
-    public function batches(): BelongsToMany
-    {
-        return $this->belongsToMany(Batch::class, 'applicant_batches')
-            ->withPivot([
-                'id',
-                'status',
-                'batch_group_id',
-                'assigned_at',
-                'processed_by',
-            ])
-            ->withTimestamps()
-            ->using(ApplicantBatch::class);
-    }
-
-    // ══════════════════════════════════════════════════════
-    // Additional Relationships
-    // ══════════════════════════════════════════════════════
-    public function internships(): HasMany
-    {
-        return $this->hasMany(ApplicantInternship::class);
-    }
-
-    public function currentBatch(): HasOne
-    {
-        return $this->hasOne(ApplicantBatch::class)->latestOfMany('assigned_at');
     }
 }

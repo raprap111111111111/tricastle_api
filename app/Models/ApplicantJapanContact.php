@@ -11,13 +11,20 @@ class ApplicantJapanContact extends Model
 
     protected $fillable = [
         'applicant_id',
-        'affiliation_type', // marucon | non_marucon
+        'affiliation_type', // 'marucon' | 'non_marucon'
         'name',
         'batch_no',
         'company_name',
         'relation',
         'contact_number',
     ];
+
+    protected $casts = [
+        'affiliation_type' => 'string',
+    ];
+
+    // Uncomment if your migration does NOT have created_at/updated_at
+    // public $timestamps = false;
 
     public function applicant(): BelongsTo
     {

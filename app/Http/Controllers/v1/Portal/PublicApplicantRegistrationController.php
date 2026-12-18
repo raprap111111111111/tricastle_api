@@ -9,6 +9,7 @@ use App\Http\Controllers\Controller;
 use App\Http\Requests\v1\Portal\PublicRegisterApplicantRequest;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Validation\ValidationException;
 
 class PublicApplicantRegistrationController extends Controller
 {
@@ -20,7 +21,7 @@ class PublicApplicantRegistrationController extends Controller
      * 🟢 Public Duplicate Checker (Unauthenticated & Privacy-Safe)
      * POST /api/v1/public/check-duplicates
      */
-    public function checkDuplicates(Request $request): JsonResponse
+        public function checkDuplicates(Request $request): JsonResponse
     {
         $validated = $request->validate([
             'email'           => ['nullable', 'email'],
@@ -31,13 +32,29 @@ class PublicApplicantRegistrationController extends Controller
             'passport_number' => ['nullable', 'string', 'max:50'],
         ]);
 
+        // Fast-path: single email check during keystroke debounce
+        if (!empty($validated['email']) && empty($validated['first_name']) && empty($validated['passport_number'])) {
+            $exists = \App\Models\Applicant::where('email', strtolower(trim($validated['email'])))->exists();
+
+            return response()->json([
+                'success'        => true,
+                'has_duplicates' => $exists,
+                'has_blockers'   => $exists,
+                'has_warnings'   => false,
+                'duplicates'     => $exists ? [[
+                    'type'     => 'email',
+                    'severity' => 'block',
+                    'message'  => 'This email address is already registered in our system.',
+                ]] : [],
+            ]);
+        }
+
         $rawDuplicates = $this->duplicateService->check(
             data: $validated,
             batchId: null,
             excludeId: null,
         );
 
-        // Sanitize messages so public applicants cannot inspect other applicants' personal data
         $sanitizedDuplicates = array_map(function ($dup) {
             return [
                 'type'     => $dup['type'],
@@ -60,26 +77,37 @@ class PublicApplicantRegistrationController extends Controller
         ]);
     }
 
-    /**
-     * 🟢 Public Registration Submit
-     * POST /api/v1/public/apply
-     */
-        public function store(
+    public function store(
         PublicRegisterApplicantRequest $request,
         PublicRegisterApplicantAction $action
     ): JsonResponse {
-        $dto = PublicRegisterApplicantDTO::fromRequest($request);
+        $email = $request->input('email') ? strtolower(trim($request->input('email'))) : null;
+        $passport = $request->input('passport_number') ? strtoupper(trim($request->input('passport_number'))) : null;
+
+        if ($email && \App\Models\Applicant::where('email', $email)->exists()) {
+            throw ValidationException::withMessages([
+                'email' => ['This email address is already registered.'],
+            ]);
+        }
+
+        if ($passport && \App\Models\Applicant::where('passport_number', $passport)->exists()) {
+            throw ValidationException::withMessages([
+                'passport_number' => ['This passport number is already registered.'],
+            ]);
+        }
+
+        $dto    = PublicRegisterApplicantDTO::fromRequest($request);
         $result = $action->execute($dto);
 
         $applicant = $result['applicant'];
         $account   = $result['account'];
 
-        // Eager load child relations so full data is returned in the response
         $applicant->load([
             'educations',
             'employments',
             'lifestyle',
             'tattoos',
+            'currentDocuments.documentType',
         ]);
 
         return response()->json([
