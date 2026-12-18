@@ -10,49 +10,69 @@ use App\Models\BatchGroup;
 use Carbon\Carbon;
 use Illuminate\Database\Seeder;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Str;
 
 class ImportBatch47ApplicantsSeeder extends Seeder
 {
     public function run(): void
     {
         DB::transaction(function () {
-            // ── 1. Clean up existing Batch 47 records to start completely fresh ──
-            $existingBatch = Batch::where('batch_number', '47')
-                ->orWhere('id', 226)
-                ->orWhere('name', 'Batch 47')
-                ->first();
-
-            if ($existingBatch) {
-                $applicantIds = DB::table('applicant_batches')
-                    ->where('batch_id', $existingBatch->id)
-                    ->pluck('applicant_id');
-
-                DB::table('applicant_batches')->where('batch_id', $existingBatch->id)->delete();
-                BatchGroup::where('batch_id', $existingBatch->id)->delete();
-
-                Applicant::withTrashed()
-                    ->whereIn('id', $applicantIds)
-                    ->orWhere('email', 'LIKE', '%@batch47.tricastle.ph')
-                    ->forceDelete();
-
-                $existingBatch->delete();
+            // ── 1. Find existing Batch 47 (including soft-deleted) or create it ──
+            $batchQuery = Batch::query();
+            if (in_array(\Illuminate\Database\Eloquent\SoftDeletes::class, class_uses_recursive(Batch::class))) {
+                $batchQuery = $batchQuery->withTrashed();
             }
 
-            // ── 2. Create Fresh Batch 47 ──────────────────────────────────────
-            $batch = Batch::create([
-                'batch_number'    => '47',
-                'name'            => 'Batch 47',
-                'country'         => 'Japan',
-                'status'          => BatchStatus::ONGOING,
-                'is_active'       => true,
-                'deployment_date' => null,
-                'description'     => 'TITP / SSW Trainees for Batch 47',
-            ]);
+            $batch = $batchQuery->where('batch_number', '47')
+                ->orWhere('id', 226)
+                ->first();
 
-            $this->command?->info("Created fresh Batch #{$batch->batch_number} (ID: {$batch->id})");
+            if ($batch) {
+                if (method_exists($batch, 'trashed') && $batch->trashed()) {
+                    $batch->restore();
+                }
 
-            // ── 3. Create Groups ──────────────────────────────────────────────
+                $batch->update([
+                    'name'            => 'Batch 47',
+                    'country'         => 'Japan',
+                    'status'          => BatchStatus::ONGOING,
+                    'is_active'       => true,
+                    'deployment_date' => null,
+                    'description'     => 'TITP / SSW Trainees for Batch 47',
+                ]);
+            } else {
+                $batch = Batch::create([
+                    'batch_number'    => '47',
+                    'name'            => 'Batch 47',
+                    'country'         => 'Japan',
+                    'status'          => BatchStatus::ONGOING,
+                    'is_active'       => true,
+                    'deployment_date' => null,
+                    'description'     => 'TITP / SSW Trainees for Batch 47',
+                ]);
+            }
+
+            $this->command?->info("Using Batch #{$batch->batch_number} (ID: {$batch->id})");
+
+            // ── 2. Clean previous Batch 47 applicants and pivot records ──────────
+            $oldApplicantIds = DB::table('applicant_batches')
+                ->where('batch_id', $batch->id)
+                ->pluck('applicant_id');
+
+            DB::table('applicant_batches')->where('batch_id', $batch->id)->delete();
+
+            if ($oldApplicantIds->isNotEmpty()) {
+                Applicant::withTrashed()
+                    ->whereIn('id', $oldApplicantIds)
+                    ->where('email', 'LIKE', '%@batch47.tricastle.ph')
+                    ->forceDelete();
+            }
+
+            // Also remove any dangling placeholder emails from previous runs
+            Applicant::withTrashed()
+                ->where('email', 'LIKE', '%@batch47.tricastle.ph')
+                ->forceDelete();
+
+            // ── 3. Find or Create Batch Groups ─────────────────────────────────
             $groupDefinitions = [
                 'GROUP 1' => ['color' => '#2563EB', 'max_slots' => 60],
                 'GROUP 2' => ['color' => '#16A34A', 'max_slots' => 60],
@@ -61,15 +81,19 @@ class ImportBatch47ApplicantsSeeder extends Seeder
 
             $groups = [];
             foreach ($groupDefinitions as $groupName => $config) {
-                $groups[$groupName] = BatchGroup::create([
-                    'batch_id'  => $batch->id,
-                    'name'      => $groupName,
-                    'color'     => $config['color'],
-                    'max_slots' => $config['max_slots'],
-                ]);
+                $groups[$groupName] = BatchGroup::updateOrCreate(
+                    [
+                        'batch_id' => $batch->id,
+                        'name'     => $groupName,
+                    ],
+                    [
+                        'color'     => $config['color'],
+                        'max_slots' => $config['max_slots'],
+                    ]
+                );
             }
 
-            // ── 4. Import all 153 Applicants ──────────────────────────────────
+            // ── 4. Import all 153 Applicants ───────────────────────────────────
             $records = $this->getBatch47Data();
             $importedCount = 0;
 
@@ -87,13 +111,11 @@ class ImportBatch47ApplicantsSeeder extends Seeder
                 $dateOfIssue = $this->parseDate($row['date_of_issue'] ?? null);
                 $validUntil  = $this->parseDate($row['valid_until'] ?? null);
 
-                // Collision-proof email
                 $sanitizedFirst   = strtolower(preg_replace('/[^a-z0-9]/i', '', $parsedName['first_name']));
                 $sanitizedLast    = strtolower(preg_replace('/[^a-z0-9]/i', '', $parsedName['last_name']));
                 $uniqueNumber     = str_pad($index + 1, 3, '0', STR_PAD_LEFT);
                 $placeholderEmail = "{$sanitizedFirst}.{$sanitizedLast}.{$uniqueNumber}@batch47.tricastle.ph";
 
-                // Create applicant
                 $applicant = Applicant::create([
                     'applicant_code'            => Applicant::generateUniqueCode(),
                     'first_name'                => $parsedName['first_name'],
@@ -113,17 +135,20 @@ class ImportBatch47ApplicantsSeeder extends Seeder
                     'japan_deployment_ready'    => true,
                 ]);
 
-                // Attach to Batch & Group via pivot table
-                DB::table('applicant_batches')->insert([
-                    'applicant_id'   => $applicant->id,
-                    'batch_id'       => $batch->id,
-                    'batch_group_id' => $targetGroup->id,
-                    'status'         => 'accepted',
-                    'assigned_at'    => now(),
-                    'accepted_at'    => now(),
-                    'created_at'     => now(),
-                    'updated_at'     => now(),
-                ]);
+                DB::table('applicant_batches')->updateOrInsert(
+                    [
+                        'applicant_id' => $applicant->id,
+                        'batch_id'     => $batch->id,
+                    ],
+                    [
+                        'batch_group_id' => $targetGroup->id,
+                        'status'         => 'accepted',
+                        'assigned_at'    => now(),
+                        'accepted_at'    => now(),
+                        'created_at'     => now(),
+                        'updated_at'     => now(),
+                    ]
+                );
 
                 $importedCount++;
             }
