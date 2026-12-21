@@ -347,4 +347,12 @@ class Applicant extends Model
     {
         return $this->belongsToMany(Batch::class, 'applicant_batches', 'applicant_id', 'batch_id');
     }
+    public function internships(): HasMany
+    {
+        // If your model is named ApplicantInternship:
+        return $this->hasMany(ApplicantInternship::class);
+
+        // OR if your model is named Internship:
+        // return $this->hasMany(Internship::class);
+}
 }
