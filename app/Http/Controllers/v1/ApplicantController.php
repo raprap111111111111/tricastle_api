@@ -74,6 +74,7 @@ class ApplicantController extends Controller
             'employments',
             'tattoos',
             'family',
+            'guarantors',
             'japanContacts',
             'applicantBatches.batch',
             'applicantBatches.processedBy',
@@ -81,7 +82,7 @@ class ApplicantController extends Controller
         ]);
 
         return $this->responseSuccess(
-            new ApplicantResource($applicant),  // ← full resource unchanged
+            new ApplicantResource($applicant),
             'Applicant retrieved successfully'
         );
     }
@@ -297,14 +298,14 @@ class ApplicantController extends Controller
 
 
 
-/**
- * Export selected applicant into AIS Word DOCX form.
- * GET /api/v1/applicants/{applicant}/ais-word
- */
-public function exportAisWord(Applicant $applicant, ExportAisWordAction $action)
-{
-    return $action->execute($applicant);
-}
+    /**
+     * Export selected applicant into AIS Word DOCX form.
+     * GET /api/v1/applicants/{applicant}/ais-word
+     */
+    public function exportAisWord(Applicant $applicant, ExportAisWordAction $action)
+    {
+        return $action->execute($applicant);
+    }
 
     /*accept self-registered applicant and activate portal account*/
     public function acceptSelfRegistered(

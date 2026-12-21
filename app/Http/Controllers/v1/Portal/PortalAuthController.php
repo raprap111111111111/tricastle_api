@@ -8,6 +8,7 @@ use App\Http\Controllers\Controller;
 use App\Models\Applicant;
 use App\Models\ApplicantLoginLog;
 use App\Models\ApplicantPortalAccount;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Validation\ValidationException;
@@ -193,9 +194,46 @@ class PortalAuthController extends Controller
                 'id'        => $account->id,
                 'email'     => $account->email,
                 'applicant' => $account->applicant?->only([
-                    'id', 'applicant_code', 'first_name', 'middle_name', 'last_name', 'email',
+                    'id',
+                    'applicant_code',
+                    'first_name',
+                    'middle_name',
+                    'last_name',
+                    'email',
                 ]),
             ],
+        ]);
+    }
+
+    /**
+     * GET /api/v1/portal/me
+     */
+    public function me(Request $request): JsonResponse
+    {
+        /** @var ApplicantPortalAccount $account */
+        $account = $request->user();
+
+        if (!$account || !$account->applicant) {
+            return response()->json(['message' => 'Applicant profile not found.'], 404);
+        }
+
+        $applicant = $account->applicant->load([
+            'guarantors', // <── Ensures guarantors are loaded
+            'family',
+            'lifestyle',
+            'educations',
+            'employments',
+            'tattoos',
+            'japanContacts',
+            'currentDocuments.documentType',
+        ]);
+
+        return response()->json([
+            'account'   => [
+                'id'    => $account->id,
+                'email' => $account->email,
+            ],
+            'applicant' => $applicant,
         ]);
     }
 

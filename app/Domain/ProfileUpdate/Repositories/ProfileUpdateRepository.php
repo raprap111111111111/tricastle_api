@@ -12,6 +12,7 @@ class ProfileUpdateRepository extends BaseRepository
 
     protected array $relations = [
         'applicant:id,first_name,middle_name,last_name,applicant_code,city,province,mobile,passport_number,status',
+        'applicant.guarantors',
         'reviewer:id,first_name,middle_name,last_name',
     ];
 

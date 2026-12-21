@@ -21,4 +21,32 @@ enum EducationStatus: string
             self::ONGOING       => 'Ongoing',
         };
     }
+
+    /**
+     * Resilient parser mapping variations (e.g. "Graduated", "Undergrad")
+     * to the exact enum case.
+     */
+    public static function tryFromString(?string $value): ?self
+    {
+        if ($value === null || trim($value) === '') {
+            return null;
+        }
+
+        $clean = strtolower(trim($value));
+
+        // 1. Direct match with backing value ('graduate', 'undergraduate', 'ongoing')
+        if ($direct = self::tryFrom($clean)) {
+            return $direct;
+        }
+
+        // 2. Normalized alphanumeric match
+        $normalized = preg_replace('/[^a-z0-9]/', '', $clean);
+
+        return match ($normalized) {
+            'graduate', 'graduated', 'grad', 'completed', 'complete' => self::GRADUATE,
+            'undergraduate', 'undergrad', 'incomplete', 'dropped'     => self::UNDERGRADUATE,
+            'ongoing', 'enrolled', 'current', 'attending', 'studying' => self::ONGOING,
+            default => null,
+        };
+    }
 }

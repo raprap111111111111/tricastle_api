@@ -17,11 +17,7 @@ class PublicApplicantRegistrationController extends Controller
         private readonly DuplicateDetectionService $duplicateService,
     ) {}
 
-    /**
-     * 🟢 Public Duplicate Checker (Unauthenticated & Privacy-Safe)
-     * POST /api/v1/public/check-duplicates
-     */
-        public function checkDuplicates(Request $request): JsonResponse
+    public function checkDuplicates(Request $request): JsonResponse
     {
         $validated = $request->validate([
             'email'           => ['nullable', 'email'],
@@ -32,7 +28,6 @@ class PublicApplicantRegistrationController extends Controller
             'passport_number' => ['nullable', 'string', 'max:50'],
         ]);
 
-        // Fast-path: single email check during keystroke debounce
         if (!empty($validated['email']) && empty($validated['first_name']) && empty($validated['passport_number'])) {
             $exists = \App\Models\Applicant::where('email', strtolower(trim($validated['email'])))->exists();
 
@@ -103,10 +98,13 @@ class PublicApplicantRegistrationController extends Controller
         $account   = $result['account'];
 
         $applicant->load([
+            'family',
             'educations',
             'employments',
             'lifestyle',
             'tattoos',
+            'guarantors', 
+            'japanContacts',
             'currentDocuments.documentType',
         ]);
 

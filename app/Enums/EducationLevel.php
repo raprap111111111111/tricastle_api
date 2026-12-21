@@ -27,4 +27,34 @@ enum EducationLevel: string
             self::POST_GRADUATE => 'Post Graduate',
         };
     }
+
+    /**
+     * Resilient parser that maps labels, title case, uppercase, or variants to enum.
+     */
+    public static function tryFromString(?string $value): ?self
+    {
+        if ($value === null || trim($value) === '') {
+            return null;
+        }
+
+        $trimmed = trim($value);
+
+        // 1. Direct backing value match (e.g. 'college')
+        if ($direct = self::tryFrom(strtolower($trimmed))) {
+            return $direct;
+        }
+
+        // 2. Normalized alphanumeric match
+        $normalized = strtolower(preg_replace('/[^a-zA-Z0-9]/', '', $trimmed));
+
+        return match ($normalized) {
+            'elementary', 'primary', 'gradeschool'                            => self::ELEMENTARY,
+            'highschool', 'secondary', 'juniorhigh', 'juniorhighschool'       => self::HIGH_SCHOOL,
+            'seniorhigh', 'seniorhighschool', 'shs'                           => self::SENIOR_HIGH,
+            'vocational', 'vocationaltesda', 'tesda', 'technical', 'techvoc'  => self::VOCATIONAL,
+            'college', 'tertiary', 'university', 'bachelor', 'undergraduate'  => self::COLLEGE,
+            'postgraduate', 'master', 'masters', 'doctorate', 'phd'           => self::POST_GRADUATE,
+            default                                                           => null,
+        };
+    }
 }

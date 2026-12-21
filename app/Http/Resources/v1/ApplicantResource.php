@@ -102,7 +102,7 @@ class ApplicantResource extends JsonResource
                     'monthly_salary'           => $ab->monthly_salary,
                     'salary_currency'          => $ab->salary_currency,
                     'contract_duration_months' => $ab->contract_duration_months,
-                    
+
                     'cancelled_at'             => $ab->cancelled_at?->toIso8601String(),
                     'cancellation_reason'      => $ab->cancellation_reason,
                     'batch' => $ab->relationLoaded('batch') && $ab->batch ? [
@@ -191,6 +191,8 @@ class ApplicantResource extends JsonResource
                     'current_salary_currency'  => $this->current_salary_currency,
                 ],
 
+                // In ApplicantResource.php (inside if ($isDetailView))
+
                 'family' => [
                     'father' => [
                         'name'       => $family?->father_name ?? $this->father_name,
@@ -215,13 +217,30 @@ class ApplicantResource extends JsonResource
                         'phone'        => $family?->emergency_contact_phone ?? $this->emergency_contact_phone,
                         'address'      => $family?->emergency_contact_address ?? $this->emergency_contact_address,
                     ],
-                    // Fixed: Added living_arrangement & preserved backward compatibility
-                    'living_arrangement'   => $family?->living_arrangement ?? $family?->living_situation ?? $this->living_arrangement ?? null,
-                    'living_situation'     => $family?->living_arrangement ?? $family?->living_situation ?? null,
+                    'living_arrangement'   => $family?->living_arrangement ?? $this->living_arrangement ?? null,
+                    'living_situation'     => $family?->living_situation ?? $this->living_situation ?? null,
                     'birth_order'          => $family?->birth_order ?? $this->birth_order,
                     'siblings_count'       => $family?->siblings_count ?? $this->siblings_count,
                     'siblings_description' => $family?->siblings_description ?? $this->siblings_description,
                 ],
+
+                'guarantors' => $this->whenLoaded(
+                    'guarantors',
+                    fn() => $this->guarantors->map(fn($g) => [
+                        'id'                       => $g->id,
+                        'sequence'                 => $g->sequence,
+                        'full_name'                => $g->full_name,
+                        'relationship'             => $g->relationship,
+                        'date_of_birth'            => $g->date_of_birth?->format('Y-m-d'),
+                        'age'                      => $g->age,
+                        'civil_status'             => $g->civil_status,
+                        'nationality'              => $g->nationality,
+                        'address'                  => $g->address,
+                        'residence_cert_no'        => $g->residence_cert_no,
+                        'residence_cert_issued_at' => $g->residence_cert_issued_at?->format('Y-m-d'),
+                        'residence_cert_place'     => $g->residence_cert_place,
+                    ])
+                ),
 
                 'japan_contacts' => $this->whenLoaded(
                     'japanContacts',

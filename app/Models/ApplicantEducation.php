@@ -27,11 +27,53 @@ class ApplicantEducation extends Model
     ];
 
     protected $casts = [
-        'education_level'  => EducationLevel::class,
-        'education_status' => EducationStatus::class,
-        'year_started'     => 'integer',
-        'year_ended'       => 'integer',
+        'year_started' => 'integer',
+        'year_ended'   => 'integer',
     ];
+
+    // ==========================================
+    // Accessors & Mutators
+    // ==========================================
+
+    public function getEducationLevelAttribute(EducationLevel|string|null $value): ?EducationLevel
+    {
+        if ($value instanceof EducationLevel) {
+            return $value;
+        }
+
+        return EducationLevel::tryFromString($value);
+    }
+
+    public function setEducationLevelAttribute(EducationLevel|string|null $value): void
+    {
+        if ($value instanceof EducationLevel) {
+            $this->attributes['education_level'] = $value->value;
+            return;
+        }
+
+        $enum = EducationLevel::tryFromString($value);
+        $this->attributes['education_level'] = $enum?->value ?? ($value ? strtolower(trim((string)$value)) : EducationLevel::COLLEGE->value);
+    }
+
+    public function getEducationStatusAttribute(EducationStatus|string|null $value): ?EducationStatus
+    {
+        if ($value instanceof EducationStatus) {
+            return $value;
+        }
+
+        return EducationStatus::tryFromString($value);
+    }
+
+    public function setEducationStatusAttribute(EducationStatus|string|null $value): void
+    {
+        if ($value instanceof EducationStatus) {
+            $this->attributes['education_status'] = $value->value;
+            return;
+        }
+
+        $enum = EducationStatus::tryFromString($value);
+        $this->attributes['education_status'] = $enum?->value ?? EducationStatus::GRADUATE->value;
+    }
 
     // ==========================================
     // Relationships

@@ -3,6 +3,8 @@
 namespace App\Http\Requests\v1\Portal;
 
 use Illuminate\Foundation\Http\FormRequest;
+use App\Enums\CivilStatus;
+use Illuminate\Validation\Rule;
 
 class SubmitProfileUpdateRequest extends FormRequest
 {
@@ -11,70 +13,137 @@ class SubmitProfileUpdateRequest extends FormRequest
         return true;
     }
 
+    protected function prepareForValidation(): void
+    {
+        $jsonFields = [
+            'guarantors',
+            'lifestyle',
+            'educations',
+            'employments',
+            'tattoos',
+            'japan_contacts',
+            'family',
+        ];
+
+        $merged = [];
+        foreach ($jsonFields as $field) {
+            $val = $this->input($field);
+            if (is_string($val)) {
+                $decoded = json_decode($val, true);
+                if (json_last_error() === JSON_ERROR_NONE) {
+                    $merged[$field] = $decoded;
+                }
+            }
+        }
+
+        // Filter out empty guarantor rows (e.g. unfilled 2nd slot from frontend)
+        $guarantors = $merged['guarantors'] ?? $this->input('guarantors');
+        if (is_array($guarantors)) {
+            $merged['guarantors'] = array_values(array_filter($guarantors, function ($item) {
+                return is_array($item) && trim((string) ($item['full_name'] ?? '')) !== '';
+            }));
+        }
+
+        if (!empty($merged)) {
+            $this->merge($merged);
+        }
+    }
+
     public function rules(): array
     {
         return [
-            // ── Name Correction ───────────────────────────────────────────
-            'first_name'    => 'sometimes|required|string|max:100',
-            'middle_name'   => 'nullable|string|max:100',
-            'last_name'     => 'sometimes|required|string|max:100',
-            'suffix'        => 'nullable|string|max:20',
+            // Personal & Physical
+            'first_name'                 => ['nullable', 'string', 'max:100'],
+            'middle_name'                => ['nullable', 'string', 'max:100'],
+            'last_name'                  => ['nullable', 'string', 'max:100'],
+            'suffix'                     => ['nullable', 'string', 'max:20'],
+            'gender'                     => ['nullable', 'string', 'max:20'],
+            'date_of_birth'              => ['nullable', 'string'],
+            'birthplace'                 => ['nullable', 'string', 'max:150'],
+            'civil_status'               => ['nullable', 'string', 'max:30'],
+            'nationality'                => ['nullable', 'string', 'max:100'],
+            'religion'                   => ['nullable', 'string', 'max:50'],
+            'blood_type'                 => ['nullable', 'string', 'max:20'],
+            'height_cm'                  => ['nullable', 'numeric'],
+            'weight_kg'                  => ['nullable', 'numeric'],
+            'dominant_hand'              => ['nullable', 'string', 'max:20'],
+            'understands_basic_english'  => ['nullable'],
+            'number_of_children'         => ['nullable', 'numeric'],
 
-            // ── Core Personal & Contact ────────────────────────────────────
-            'mobile'        => 'sometimes|required|string|max:30',
-            'phone'         => 'nullable|string|max:30',
-            'facebook_url'  => 'nullable|string|max:255',
-            'date_of_birth' => 'sometimes|required|date',
-            'gender'        => 'nullable|string|in:male,female',
-            'civil_status'  => 'nullable|string|max:50',
-            'religion'      => 'nullable|string|max:50',
-            'birthplace'    => 'nullable|string|max:150',
-            'nationality'   => 'nullable|string|max:100',
-            'number_of_children' => 'nullable|integer|min:0|max:20',
+            // Contact & Address
+            'mobile'                     => ['nullable', 'string', 'max:50'],
+            'phone'                      => ['nullable', 'string', 'max:50'],
+            'email'                      => ['nullable', 'email', 'max:150'],
+            'facebook_url'               => ['nullable', 'string', 'max:255'],
+            'current_address'            => ['nullable', 'string', 'max:255'],
+            'permanent_address'          => ['nullable', 'string', 'max:255'],
+            'region'                     => ['nullable', 'string', 'max:100'],
+            'province'                   => ['nullable', 'string', 'max:100'],
+            'city'                       => ['nullable', 'string', 'max:100'],
+            'barangay'                   => ['nullable', 'string', 'max:100'],
+            'postal_code'                => ['nullable', 'string', 'max:20'],
 
-            // ── Address ────────────────────────────────────────────────────
-            'current_address'   => 'sometimes|required|string|max:255',
-            'permanent_address' => 'nullable|string|max:255',
-            'city'              => 'sometimes|required|string|max:100',
-            'province'          => 'sometimes|required|string|max:100',
-            'postal_code'       => 'nullable|string|max:20',
+            // Government IDs & Passport
+            'passport_number'            => ['nullable', 'string', 'max:50'],
+            'passport_issue_date'        => ['nullable', 'string'],
+            'passport_expiry'            => ['nullable', 'string'],
+            'passport_issue_place'       => ['nullable', 'string', 'max:150'],
+            'passport_issuing_office_id' => ['nullable', 'integer'],
+            'sss_number'                 => ['nullable', 'string', 'max:50'],
+            'tin_number'                 => ['nullable', 'string', 'max:50'],
+            'philhealth_number'          => ['nullable', 'string', 'max:50'],
+            'pagibig_number'             => ['nullable', 'string', 'max:50'],
 
-            // ── Physical Characteristics ──────────────────────────────────
-            'height_cm'     => 'nullable|numeric|between:50,250',
-            'weight_kg'     => 'nullable|numeric|between:20,300',
-            'dominant_hand' => 'nullable|string|in:left,right,both',
-            'blood_type'    => 'nullable|string|max:10',
+            // Family & Living Situation
+            'father_name'                    => ['nullable', 'string', 'max:150'],
+            'father_occupation'              => ['nullable', 'string', 'max:100'],
+            'father_contact'                 => ['nullable', 'string', 'max:50'],
+            'mother_name'                    => ['nullable', 'string', 'max:150'],
+            'mother_occupation'              => ['nullable', 'string', 'max:100'],
+            'mother_contact'                 => ['nullable', 'string', 'max:50'],
+            'spouse_name'                    => ['nullable', 'string', 'max:150'],
+            'spouse_occupation'              => ['nullable', 'string', 'max:100'],
+            'spouse_contact'                 => ['nullable', 'string', 'max:50'],
+            'spouse_salary'                  => ['nullable', 'numeric'],
+            'spouse_salary_unit'             => ['nullable', 'string', 'max:20'],
+            'living_arrangement'             => ['nullable', 'string', 'max:100'],
+            'living_situation'               => ['nullable', 'string', 'max:100'],
+            'birth_order'                    => ['nullable', 'numeric'],
+            'number_of_siblings'             => ['nullable', 'numeric'],
+            'siblings_count'                 => ['nullable', 'numeric'],
+            'siblings_description'           => ['nullable', 'string', 'max:255'],
+            'emergency_contact_name'         => ['nullable', 'string', 'max:150'],
+            'emergency_contact_relationship' => ['nullable', 'string', 'max:100'],
+            'emergency_contact_phone'        => ['nullable', 'string', 'max:50'],
+            'emergency_contact_address'      => ['nullable', 'string', 'max:255'],
 
-            // ── Passport & Government IDs ──────────────────────────────────
-            'passport_number'     => 'nullable|string|max:50',
-            'passport_expiry'     => 'nullable|date',
-            'passport_issue_date' => 'nullable|date',
-            'sss_number'          => 'nullable|string|max:50',
-            'tin_number'          => 'nullable|string|max:50',
-            'philhealth_number'   => 'nullable|string|max:50',
-            'pagibig_number'      => 'nullable|string|max:50',
+            // ═══════════════════════════════════════════════════════
+            // 🛡️ GUARANTORS VALIDATION RULES
+            // ═══════════════════════════════════════════════════════
+            'guarantors' => ['sometimes', 'array', 'max:2'],
+            'guarantors.*' => ['required', 'array'],
+            'guarantors.*.full_name' => ['required', 'string', 'max:150'],
+            'guarantors.*.relationship' => ['nullable', 'string', 'max:100'],
+            'guarantors.*.date_of_birth' => ['nullable', 'date'],
+            'guarantors.*.age' => ['nullable', 'integer', 'min:0'],
+            'guarantors.*.civil_status' => ['nullable', Rule::enum(CivilStatus::class)],
+            'guarantors.*.nationality' => ['nullable', 'string', 'max:50'],
+            'guarantors.*.address' => ['nullable', 'string', 'max:255'],
+            'guarantors.*.residence_cert_no' => ['nullable', 'string', 'max:50'],
+            'guarantors.*.residence_cert_issued_at' => ['nullable', 'date'],
+            'guarantors.*.residence_cert_place' => ['nullable', 'string', 'max:150'],
 
-            // ── Deployment & Skills ─────────────────────────────────────────
-            'trade_or_occupation'       => 'nullable|string|max:100',
-            'skill_category'            => 'nullable|string|max:100',
-            'jlpt_level'                => 'nullable|string|max:10',
-            'understands_basic_english' => 'nullable|boolean',
-            'willing_to_be_deployed'    => 'nullable|boolean',
-            'japan_deployment_ready'    => 'nullable|boolean',
-            'previous_japan_experience' => 'nullable|boolean',
-            'years_japan_experience'    => 'nullable|integer|min:0|max:50',
-            'has_titp_certificate'      => 'nullable|boolean',
-            'titp_occupation'           => 'nullable|string|max:100',
-            'ssw_eligible'              => 'nullable|boolean',
+            // Relational Sub-arrays
+            'family'         => ['nullable', 'array'],
+            'lifestyle'      => ['nullable', 'array'],
+            'educations'     => ['nullable', 'array'],
+            'employments'    => ['nullable', 'array'],
+            'tattoos'        => ['nullable', 'array'],
+            'japan_contacts' => ['nullable', 'array'],
 
-            // ── Family & Emergency Contacts ────────────────────────────────
-            'father_name'                     => 'nullable|string|max:150',
-            'mother_name'                     => 'nullable|string|max:150',
-            'spouse_name'                     => 'nullable|string|max:150',
-            'emergency_contact_name'         => 'nullable|string|max:150',
-            'emergency_contact_relationship' => 'nullable|string|max:100',
-            'emergency_contact_phone'        => 'nullable|string|max:30',
-            'emergency_contact_address'      => 'nullable|string|max:255',
+            // Files
+            'id_photo'       => ['nullable', 'file', 'image', 'max:5120'],
+            'biodata_file'   => ['nullable', 'file', 'mimes:pdf,doc,docx', 'max:10240'],
         ];
     }
 }

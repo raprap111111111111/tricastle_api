@@ -50,8 +50,10 @@ class Applicant extends Model
         // ── Address ───────────────────────────────────────────────────────
         'current_address',
         'permanent_address',
-        'city',
+        'region',
         'province',
+        'city',
+        'barangay',
         'postal_code',
 
         // ── Passport / IDs ────────────────────────────────────────────────
@@ -181,12 +183,11 @@ class Applicant extends Model
         });
     }
 
-        public static function generateUniqueCode(): string
+    public static function generateUniqueCode(): string
     {
         $year   = now()->format('Y');
         $prefix = "TC-{$year}-";
 
-        // Fast indexed query: alphabetical sort on fixed-width zero-padded code matches numeric sort
         $lastCode = static::withTrashed()
             ->where('applicant_code', 'LIKE', $prefix . '%')
             ->orderBy('applicant_code', 'desc')
@@ -200,7 +201,6 @@ class Applicant extends Model
 
         $code = sprintf('%s%05d', $prefix, $nextNumber);
 
-        // Guard against concurrency collisions
         while (static::withTrashed()->where('applicant_code', $code)->exists()) {
             $nextNumber++;
             $code = sprintf('%s%05d', $prefix, $nextNumber);
@@ -283,6 +283,11 @@ class Applicant extends Model
         return $this->hasMany(ApplicantTattoo::class);
     }
 
+    public function passportIssuingOffice(): BelongsTo
+    {
+        return $this->belongsTo(PassportIssuingOffice::class, 'passport_issuing_office_id');
+    }
+
     public function passportOffice(): BelongsTo
     {
         return $this->belongsTo(PassportIssuingOffice::class, 'passport_issuing_office_id');
@@ -331,5 +336,10 @@ class Applicant extends Model
     public function creator(): BelongsTo
     {
         return $this->belongsTo(User::class, 'created_by');
+    }
+
+    public function guarantors(): HasMany
+    {
+        return $this->hasMany(ApplicantGuarantor::class)->orderBy('sequence');
     }
 }

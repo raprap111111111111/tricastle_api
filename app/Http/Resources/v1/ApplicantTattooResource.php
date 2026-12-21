@@ -9,6 +9,18 @@ class ApplicantTattooResource extends JsonResource
 {
     public function toArray(Request $request): array
     {
+        $sizeValue = $this->size instanceof \BackedEnum
+            ? $this->size->value
+            : (is_string($this->size) ? $this->size : null);
+
+        $sizeLabel = is_object($this->size) && method_exists($this->size, 'label')
+            ? $this->size->label()
+            : ($sizeValue ? ucfirst(strtolower($sizeValue)) : null);
+
+        $locationValue = $this->location instanceof \BackedEnum
+            ? $this->location->value
+            : $this->location;
+
         return [
             'id'           => $this->id,
             'applicant_id' => $this->applicant_id,
@@ -20,10 +32,11 @@ class ApplicantTattooResource extends JsonResource
                 ];
             }),
 
-            'location'     => $this->location,
-            'size'         => $this->size?->value,
-            'size_label'   => $this->size?->label(),
-            'description'  => $this->description,
+            'location'      => $locationValue,
+            'body_location' => $locationValue,
+            'size'          => $sizeValue,
+            'size_label'    => $sizeLabel,
+            'description'   => $this->description,
 
             'photo_path'   => $this->photo_path,
             'photo_url'    => $this->photo_url,

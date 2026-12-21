@@ -1,9 +1,11 @@
 <?php
+
 namespace App\Domain\ProfileUpdate\DTOs;
 
-readonly class SubmitProfileUpdateDTO {
+class SubmitProfileUpdateDTO
+{
     public function __construct(
-        public int $applicantId,
-        public array $payload
+        public readonly int $applicantId,
+        public readonly array $payload
     ) {}
 }

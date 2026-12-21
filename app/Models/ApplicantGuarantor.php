@@ -17,7 +17,7 @@ class ApplicantGuarantor extends Model
         'sequence',
         'full_name',
         'date_of_birth',
-        'age', 
+        'age',
         'civil_status',
         'nationality',
         'address',
@@ -45,7 +45,7 @@ class ApplicantGuarantor extends Model
     public function getComputedAgeAttribute(): ?int
     {
         if (! $this->date_of_birth) {
-            return $this->age; 
+            return $this->age;
         }
 
         return Carbon::parse($this->date_of_birth)->age;
@@ -58,11 +58,27 @@ class ApplicantGuarantor extends Model
     {
         if ($value instanceof CivilStatus) {
             $this->attributes['civil_status'] = $value->value;
-        } elseif (is_string($value)) {
-            $enum = CivilStatus::tryFrom(strtolower($value));
-            $this->attributes['civil_status'] = $enum ? $enum->value : strtolower($value);
-        } else {
-            $this->attributes['civil_status'] = null;
+            return;
         }
+
+        if (is_string($value)) {
+            $normalized = strtolower(trim($value));
+
+            // Map common Filipino form variations safely
+            $aliases = [
+                'widower'         => 'widowed',
+                'live-in'         => 'live_in_partner',
+                'live in'         => 'live_in_partner',
+                'live-in partner' => 'live_in_partner',
+                'common law'      => 'live_in_partner',
+            ];
+            $normalized = $aliases[$normalized] ?? $normalized;
+
+            $enum = CivilStatus::tryFrom($normalized);
+            $this->attributes['civil_status'] = $enum?->value;
+            return;
+        }
+
+        $this->attributes['civil_status'] = null;
     }
 }

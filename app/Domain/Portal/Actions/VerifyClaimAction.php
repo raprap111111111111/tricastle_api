@@ -55,12 +55,12 @@ class VerifyClaimAction
 
         $query->where(function ($q) use ($dobInput, $nameTokens) {
             $q->whereDate('date_of_birth', $dobInput)
-              ->orWhere('date_of_birth', 'LIKE', "{$dobInput}%");
+                ->orWhere('date_of_birth', 'LIKE', "{$dobInput}%");
 
             foreach ($nameTokens as $token) {
                 if (strlen($token) >= 3) {
                     $q->orWhereRaw("LOWER(last_name) LIKE ?", ["%{$token}%"])
-                      ->orWhereRaw("LOWER(first_name) LIKE ?", ["%{$token}%"]);
+                        ->orWhereRaw("LOWER(first_name) LIKE ?", ["%{$token}%"]);
                 }
             }
         });
@@ -92,12 +92,12 @@ class VerifyClaimAction
             // Combine all DB names into one master string
             $dbFullName = Str::of(
                 ($applicant->first_name ?? '') . ' ' .
-                ($applicant->middle_name ?? '') . ' ' .
-                ($applicant->last_name ?? '')
+                    ($applicant->middle_name ?? '') . ' ' .
+                    ($applicant->last_name ?? '')
             )
-            ->lower()
-            ->replaceMatches('/[^a-z0-9]/', '')
-            ->toString();
+                ->lower()
+                ->replaceMatches('/[^a-z0-9]/', '')
+                ->toString();
 
             // Check if EVERY token typed by user exists in dbFullName
             $allTokensMatch = true;
@@ -118,7 +118,12 @@ class VerifyClaimAction
             return null;
         }
 
-        $hasAccount = !is_null($matchedApplicant->user_id) || ApplicantPortalAccount::where('applicant_id', $matchedApplicant->id)->exists();
+
+        // AFTER: Only count as having an account if they actually set a password!
+        $hasAccount = ApplicantPortalAccount::where('applicant_id', $matchedApplicant->id)
+            ->whereNotNull('password')
+            ->where('password', '!=', '')
+            ->exists();
 
         return [
             'applicant_id' => $matchedApplicant->id,

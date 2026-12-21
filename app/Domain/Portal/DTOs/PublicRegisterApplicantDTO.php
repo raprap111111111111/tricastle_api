@@ -81,6 +81,9 @@ class PublicRegisterApplicantDTO
 
         // Family Background (AIS)
         public ?string $livingArrangement = null,
+        public ?string $livingSituation = null,
+        public ?int $birthOrder = null,
+        public ?int $siblingsCount = null,
         public ?string $siblingsDescription = null,
         public ?string $fatherName = null,
         public ?string $fatherOccupation = null,
@@ -106,6 +109,7 @@ class PublicRegisterApplicantDTO
         public ?array $lifestyle = null,
         public array $tattoos = [],
         public array $japanContacts = [],
+        public array $guarantors = [],
     ) {}
 
     public static function fromRequest(PublicRegisterApplicantRequest $request): self
@@ -117,6 +121,11 @@ class PublicRegisterApplicantDTO
             $civilStatusEnum = $v['civil_status'] instanceof CivilStatus
                 ? $v['civil_status']
                 : CivilStatus::tryFrom((string) $v['civil_status']);
+        }
+
+        $guarantors = $request->input('guarantors');
+        if (is_string($guarantors)) {
+            $guarantors = json_decode($guarantors, true);
         }
 
         return new self(
@@ -184,6 +193,9 @@ class PublicRegisterApplicantDTO
             expectedSalaryCurrency: $v['expected_salary_currency'] ?? 'JPY',
 
             livingArrangement: $v['living_arrangement'] ?? null,
+            livingSituation: $v['living_situation'] ?? null,
+            birthOrder: isset($v['birth_order']) ? (int) $v['birth_order'] : null,
+            siblingsCount: isset($v['number_of_siblings']) ? (int) $v['number_of_siblings'] : (isset($v['siblings_count']) ? (int) $v['siblings_count'] : null),
             siblingsDescription: $v['siblings_description'] ?? null,
             fatherName: $v['father_name'] ?? null,
             fatherOccupation: $v['father_occupation'] ?? null,
@@ -212,6 +224,7 @@ class PublicRegisterApplicantDTO
             ],
             tattoos: $v['tattoos'] ?? [],
             japanContacts: $v['japan_contacts'] ?? [],
+            guarantors: is_array($guarantors) ? $guarantors : [],
         );
     }
 }
