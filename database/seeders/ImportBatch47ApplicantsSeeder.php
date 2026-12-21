@@ -141,13 +141,13 @@ class ImportBatch47ApplicantsSeeder extends Seeder
                     }
                 }
 
-                                // A. Find existing Company (companies already exist in DB)
+                // A. Find existing Company (companies already exist in DB)
                 $company = Company::where('name', $companyName)->first();
 
                 // Try loose match if exact name fails
                 if (!$company) {
                     $company = Company::where('name', 'like', $companyName . '%')->first()
-                            ?? Company::where('name', 'like', '%' . $companyName . '%')->first();
+                        ?? Company::where('name', 'like', '%' . $companyName . '%')->first();
                 }
 
                 // Only create if truly missing

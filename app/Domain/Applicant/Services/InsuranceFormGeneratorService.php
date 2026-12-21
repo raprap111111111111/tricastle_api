@@ -2,7 +2,7 @@
 
 namespace App\Domain\Applicant\Services;
 
-use App\Models\Applicant;
+use Carbon\CarbonInterface;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
@@ -34,17 +34,27 @@ class InsuranceFormGeneratorService
 
     private function resolveTemplatePath(): string
     {
-        $docx = resource_path('templates/MIGRANT_INSURANCE_PAX.docx');
+        $possiblePaths = [
+            resource_path('templates/MIGRANT_INSURANCE_PAX.docx'),
+            resource_path('templates/migrant_insurance_pax.docx'),
+            resource_path('Templates/MIGRANT_INSURANCE_PAX.docx'),
+        ];
 
-        if (file_exists($docx) && filesize($docx) > 0) {
-            return $docx;
+        foreach ($possiblePaths as $path) {
+            if (file_exists($path) && filesize($path) > 0) {
+                return $path;
+            }
         }
 
-        throw new RuntimeException("Migrant Insurance template not found at: {$docx}");
+        throw new RuntimeException("Migrant Insurance template not found at: " . resource_path('templates/MIGRANT_INSURANCE_PAX.docx'));
     }
 
     private function repairXmlRunSplitting(string $docxFilePath): void
     {
+        if (! class_exists(ZipArchive::class)) {
+            return;
+        }
+
         $zip = new ZipArchive();
         if ($zip->open($docxFilePath) !== true) {
             return;
@@ -80,12 +90,16 @@ class InsuranceFormGeneratorService
     private function generateDownloadUrl(string $fileName): string
     {
         $diskName = $this->disk();
-        $disk     = Storage::disk($diskName);
 
-        try {
-            return $disk->temporaryUrl($fileName, now()->addMinutes(60));
-        } catch (Throwable $e) {
-            // Local fallback
+        /** @var \Illuminate\Filesystem\FilesystemAdapter $disk */
+        $disk = Storage::disk($diskName);
+
+        if (method_exists($disk, 'temporaryUrl')) {
+            try {
+                return $disk->temporaryUrl($fileName, now()->addMinutes(60));
+            } catch (Throwable $e) {
+                // Local fallback
+            }
         }
 
         return url(Storage::url($fileName));
@@ -110,29 +124,33 @@ class InsuranceFormGeneratorService
             $templateProcessor = new TemplateProcessor($workFile);
             $templateProcessor->setMacroChars('{{', '}}');
 
-            // 🎯 1. Multi-Case PAX Placeholders (Matches {{Pax}}, {{PAX}}, {{pax}}, {{PAX_COUNT}})
             $paxCount = $applicants->count();
 
             $templateProcessor->setValues([
-                'Pax'            => $this->clean($paxCount),
-                'PAX'            => $this->clean($paxCount),
-                'pax'            => $this->clean($paxCount),
-                'PAX_COUNT'      => $this->clean($paxCount),
-                'pax_count'      => $this->clean($paxCount),
-                'PAX_TEXT'       => $this->clean("{$paxCount}PAX"),
-                'PAX_TEXT_SPACE' => $this->clean("{$paxCount} PAX"),
-                'DEPARTURE_DATE' => $this->clean(strtoupper($departureDate)),
+                'Pax'            => (string) $paxCount,
+                'PAX'            => (string) $paxCount,
+                'pax'            => (string) $paxCount,
+                'PAX_COUNT'      => (string) $paxCount,
+                'pax_count'      => (string) $paxCount,
+                'PAX_TEXT'       => "{$paxCount}PAX",
+                'PAX_TEXT_SPACE' => "{$paxCount} PAX",
+                'DEPARTURE_DATE' => strtoupper($this->clean($departureDate)),
             ]);
 
-            // 2. Tabular Data
             $tableData = [];
             $frontendCollection = collect($frontendData);
 
             foreach ($applicants->values() as $index => $applicant) {
+                if (! $applicant) {
+                    continue;
+                }
+
                 $override = $frontendCollection->firstWhere('id', $applicant->id) ?? [];
 
-                $internships       = $applicant->internships;
-                $currentInternship = $internships?->firstWhere('is_current', true) ?? $internships?->first();
+                $internships       = $applicant->internships ?? collect();
+                $currentInternship = $internships instanceof Collection
+                    ? ($internships->firstWhere('is_current', true) ?? $internships->first())
+                    : null;
 
                 $firstBatch          = $applicant->batches?->first();
                 $firstApplicantBatch = $applicant->applicantBatches?->first();
@@ -146,9 +164,14 @@ class InsuranceFormGeneratorService
                     ?? $applicant->preferred_work_location
                     ?? 'N/A';
 
-                $dob = ! empty($override['date_of_birth'] ?? $override['dob'] ?? null)
-                    ? $override['date_of_birth'] ?? $override['dob']
-                    : ($applicant->date_of_birth?->format('Y-m-d') ?? 'N/A');
+                // Safe DOB extraction
+                if (! empty($override['date_of_birth'] ?? $override['dob'] ?? null)) {
+                    $dob = $override['date_of_birth'] ?? $override['dob'];
+                } elseif ($applicant->date_of_birth instanceof CarbonInterface) {
+                    $dob = $applicant->date_of_birth->format('Y-m-d');
+                } else {
+                    $dob = (string) ($applicant->date_of_birth ?? 'N/A');
+                }
 
                 $passport = ! empty($override['passport_number'] ?? $override['passport'] ?? null)
                     ? $override['passport_number'] ?? $override['passport']
@@ -170,26 +193,27 @@ class InsuranceFormGeneratorService
                 $durationStr = is_numeric($durationRaw)
                     ? "{$durationRaw} MONTHS"
                     : (str_contains(strtoupper((string) $durationRaw), 'MONTH')
-                        ? strtoupper((string) $durationRaw)
+                        ? (string) $durationRaw
                         : "{$durationRaw} MONTHS");
 
+                // Clean first, THEN uppercase to prevent null crashes
                 $tableData[] = [
-                    'INDEX'    => $this->clean($index + 1),
-                    'NAME'     => $this->clean(strtoupper($applicant->full_name)),
-                    'DOB'      => $this->clean($dob),
-                    'PASSPORT' => $this->clean(strtoupper($passport)),
-                    'TRADE'    => $this->clean(strtoupper($trade)),
-                    'COMPANY'  => $this->clean(strtoupper($company)),
-                    'COUNTRY'  => $this->clean(strtoupper($country)),
-                    'DURATION' => $this->clean(strtoupper($durationStr)),
+                    'INDEX'    => (string) ($index + 1),
+                    'NAME'     => strtoupper($this->clean($applicant->full_name ?? '')),
+                    'DOB'      => strtoupper($this->clean($dob)),
+                    'PASSPORT' => strtoupper($this->clean($passport)),
+                    'TRADE'    => strtoupper($this->clean($trade)),
+                    'COMPANY'  => strtoupper($this->clean($company)),
+                    'COUNTRY'  => strtoupper($this->clean($country)),
+                    'DURATION' => strtoupper($this->clean($durationStr)),
                 ];
             }
 
-            // 3. Clone template rows dynamically
+            // Clone rows dynamically
             $templateProcessor->cloneRowAndSetValues('INDEX', $tableData);
             $templateProcessor->saveAs($outFile);
 
-            // 4. Save Export
+            // Save Export
             $fileName = sprintf(
                 'exports/insurance/MIGRANT_INSURANCE_%sPAX_%s.docx',
                 $paxCount,
@@ -197,11 +221,11 @@ class InsuranceFormGeneratorService
             );
 
             Storage::disk($this->disk())->put($fileName, file_get_contents($outFile));
-
         } catch (Throwable $e) {
-            Log::error('[INSURANCE] Word processor generation failed', [
+            Log::error('[INSURANCE] Word processor generation failed: ' . $e->getMessage(), [
                 'error' => $e->getMessage(),
-                'trace' => $e->getTraceAsString(),
+                'file'  => $e->getFile(),
+                'line'  => $e->getLine(),
             ]);
             throw new RuntimeException('Migrant Insurance DOCX generation failed: ' . $e->getMessage(), 0, $e);
         } finally {

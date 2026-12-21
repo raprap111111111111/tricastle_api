@@ -17,13 +17,14 @@ class ExportInsuranceFormAction
         $ids = [];
         $frontendData = [];
 
-        if (is_array($applicantsPayload) && ! empty($applicantsPayload)) {
-            if (isset($applicantsPayload[0]) && is_array($applicantsPayload[0])) {
-                // Option B: Array of objects containing field overrides
+        if (is_array($applicantsPayload) && !empty($applicantsPayload)) {
+            // Check if the first element is an array (using reset() instead of [0])
+            $firstItem = reset($applicantsPayload);
+
+            if (is_array($firstItem) && isset($firstItem['id'])) {
                 $ids = array_column($applicantsPayload, 'id');
-                $frontendData = $applicantsPayload;
+                $frontendData = array_values($applicantsPayload); // reset keys
             } else {
-                // Option A: Array of integer IDs
                 $ids = $applicantsPayload;
             }
         }
@@ -42,7 +43,7 @@ class ExportInsuranceFormAction
 
         // Preserve input order
         $orderedApplicants = collect($ids)
-            ->map(fn ($id) => $applicants->firstWhere('id', $id))
+            ->map(fn($id) => $applicants->firstWhere('id', $id))
             ->filter();
 
         return $this->generatorService->generate($orderedApplicants, $departureDate, $frontendData);
