@@ -13,6 +13,7 @@ use Illuminate\Database\Eloquent\Relations\HasOne;
 use Illuminate\Database\Eloquent\SoftDeletes;
 use Spatie\Activitylog\Models\Concerns\LogsActivity;
 use Spatie\Activitylog\Support\LogOptions;
+use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 
 class Applicant extends Model
 {
@@ -341,5 +342,9 @@ class Applicant extends Model
     public function guarantors(): HasMany
     {
         return $this->hasMany(ApplicantGuarantor::class)->orderBy('sequence');
+    }
+    public function batches(): BelongsToMany
+    {
+        return $this->belongsToMany(Batch::class, 'applicant_batches', 'applicant_id', 'batch_id');
     }
 }
