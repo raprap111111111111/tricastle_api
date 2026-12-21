@@ -18,10 +18,14 @@ class VerifyClaimRequest extends FormRequest
     {
         $sanitize = fn(?string $val) => $val ? preg_replace('/\s+/', ' ', trim($val)) : null;
 
+        $rawBatch = $this->batch_number ?? $this->batch;
+        $cleanBatch = $rawBatch !== null && $rawBatch !== '' ? preg_replace('/\D/', '', (string) $rawBatch) : null;
+
         $this->merge([
             'first_name'    => $sanitize($this->first_name),
             'middle_name'   => $sanitize($this->middle_name),
             'last_name'     => $sanitize($this->last_name),
+            'batch_number'  => $cleanBatch !== '' ? $cleanBatch : null,
             'date_of_birth' => trim($this->date_of_birth ?? ''),
         ]);
     }
@@ -32,6 +36,7 @@ class VerifyClaimRequest extends FormRequest
             'first_name'    => ['required', 'string', 'max:100'],
             'middle_name'   => ['nullable', 'string', 'max:100'],
             'last_name'     => ['required', 'string', 'max:100'],
+            'batch_number'  => ['nullable', 'numeric'],
             'date_of_birth' => ['required', 'date'],
         ];
     }

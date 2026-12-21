@@ -16,7 +16,8 @@ class VerifyClaimController extends Controller
             firstName: (string) $request->input('first_name', ''),
             lastName: (string) $request->input('last_name', ''),
             dateOfBirth: (string) $request->input('date_of_birth', ''),
-            middleName: $request->input('middle_name')
+            middleName: $request->input('middle_name'),
+            batchNumber: $request->input('batch_number')
         );
 
         $result = $action->execute($dto);
@@ -24,7 +25,7 @@ class VerifyClaimController extends Controller
         if (!$result) {
             return response()->json([
                 'verified' => false,
-                'message'  => 'Record not found. Ensure spelling and date of birth match your registration record.',
+                'message'  => 'No matching record found. Please verify your name, batch number, and birthdate.',
             ], 404);
         }
 

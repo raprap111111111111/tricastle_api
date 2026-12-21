@@ -50,8 +50,10 @@ class VerifyClaimAction
             return null;
         }
 
-        // 2. Fetch candidates matching DOB or Name tokens (ignoring global status scopes)
-        $query = Applicant::query()->withoutGlobalScopes();
+        // 2. Fetch candidates matching DOB or Name tokens
+        $query = Applicant::query()
+            ->withoutGlobalScopes()
+            ->with(['applicantBatches.batch']);
 
         $query->where(function ($q) use ($dobInput, $nameTokens) {
             $q->whereDate('date_of_birth', $dobInput)
@@ -68,10 +70,13 @@ class VerifyClaimAction
         $candidates = $query->get();
 
         if ($candidates->isEmpty()) {
-            $candidates = Applicant::query()->withoutGlobalScopes()->get();
+            $candidates = Applicant::query()
+                ->withoutGlobalScopes()
+                ->with(['applicantBatches.batch'])
+                ->get();
         }
 
-        // 3. Score candidates by matching all name tokens
+        // 3. Score candidates by matching DOB, Batch Number, and Name tokens
         $matchedApplicant = null;
 
         foreach ($candidates as $applicant) {
@@ -89,11 +94,37 @@ class VerifyClaimAction
                 continue;
             }
 
+            // Check Batch Number strictly if provided by user
+            if (!empty($dto->batchNumber)) {
+                $targetBatchNumber = (string) $dto->batchNumber;
+
+                $batchMatches = $applicant->applicantBatches->contains(function ($ab) use ($targetBatchNumber) {
+                    $batch = $ab->batch;
+                    if (!$batch) {
+                        return false;
+                    }
+
+                    // Direct match on batch_number / batch_no column
+                    $dbBatchNum = preg_replace('/\D/', '', (string) ($batch->batch_number ?? $batch->batch_no ?? ''));
+                    if ($dbBatchNum !== '' && $dbBatchNum === $targetBatchNumber) {
+                        return true;
+                    }
+
+                    // Extract numbers from batch name (e.g. "Batch 47" -> "47")
+                    $digitsFromName = preg_replace('/\D/', '', (string) ($batch->name ?? $batch->batch_name ?? ''));
+                    return $digitsFromName !== '' && $digitsFromName === $targetBatchNumber;
+                });
+
+                if (!$batchMatches) {
+                    continue; // Skip candidate if batch number does not match
+                }
+            }
+
             // Combine all DB names into one master string
             $dbFullName = Str::of(
                 ($applicant->first_name ?? '') . ' ' .
-                    ($applicant->middle_name ?? '') . ' ' .
-                    ($applicant->last_name ?? '')
+                ($applicant->middle_name ?? '') . ' ' .
+                ($applicant->last_name ?? '')
             )
                 ->lower()
                 ->replaceMatches('/[^a-z0-9]/', '')
@@ -118,8 +149,6 @@ class VerifyClaimAction
             return null;
         }
 
-
-        // AFTER: Only count as having an account if they actually set a password!
         $hasAccount = ApplicantPortalAccount::where('applicant_id', $matchedApplicant->id)
             ->whereNotNull('password')
             ->where('password', '!=', '')
