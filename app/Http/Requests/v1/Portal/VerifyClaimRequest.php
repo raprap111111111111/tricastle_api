@@ -36,7 +36,7 @@ class VerifyClaimRequest extends FormRequest
             'first_name'    => ['required', 'string', 'max:100'],
             'middle_name'   => ['nullable', 'string', 'max:100'],
             'last_name'     => ['required', 'string', 'max:100'],
-            'batch_number'  => ['nullable', 'numeric'],
+            'batch_number'  => ['required', 'numeric'],
             'date_of_birth' => ['required', 'date'],
         ];
     }
