@@ -12,7 +12,7 @@ class VerifyClaimAction
 {
     public function execute(VerifyClaimDTO $dto): ?array
     {
-        // 1. Collect all name inputs & date of birth
+        // 1. Collect and sanitize all name tokens & date of birth
         $inputs = array_filter([
             $dto->firstName ?? '',
             $dto->middleName ?? '',
@@ -50,30 +50,45 @@ class VerifyClaimAction
             return null;
         }
 
-        // 2. Fetch candidates matching DOB or Name tokens
+        // 2. Fetch candidates matching DOB AND Name tokens
         $query = Applicant::query()
             ->withoutGlobalScopes()
-            ->with(['applicantBatches.batch']);
+            ->with(['applicantBatches.batch'])
+            ->withCount('applicantBatches')
+            // Prioritize records that actually HAVE a batch, and newest IDs first
+            ->orderByDesc('applicant_batches_count')
+            ->orderByDesc('id');
 
-        $query->where(function ($q) use ($dobInput, $nameTokens) {
+        // Match Date of Birth
+        $query->where(function ($q) use ($dobInput) {
             $q->whereDate('date_of_birth', $dobInput)
-                ->orWhere('date_of_birth', 'LIKE', "{$dobInput}%");
+              ->orWhere('date_of_birth', 'LIKE', "{$dobInput}%");
+        });
 
+        // Match Names
+        $query->where(function ($q) use ($nameTokens) {
             foreach ($nameTokens as $token) {
-                if (strlen($token) >= 3) {
+                if (strlen($token) >= 2) {
                     $q->orWhereRaw("LOWER(last_name) LIKE ?", ["%{$token}%"])
-                        ->orWhereRaw("LOWER(first_name) LIKE ?", ["%{$token}%"]);
+                      ->orWhereRaw("LOWER(first_name) LIKE ?", ["%{$token}%"])
+                      ->orWhereRaw("LOWER(middle_name) LIKE ?", ["%{$token}%"]);
                 }
             }
         });
 
+        // 🎯 If Batch Number is provided, filter out applicants that don't belong to this batch
+        if (!empty($dto->batchNumber)) {
+            $targetBatch = (string) $dto->batchNumber;
+            $query->whereHas('applicantBatches.batch', function ($bq) use ($targetBatch) {
+                $bq->whereRaw("REGEXP_REPLACE(batch_number, '[^0-9]', '') = ?", [$targetBatch])
+                   ->orWhereRaw("REGEXP_REPLACE(name, '[^0-9]', '') = ?", [$targetBatch]);
+            });
+        }
+
         $candidates = $query->get();
 
         if ($candidates->isEmpty()) {
-            $candidates = Applicant::query()
-                ->withoutGlobalScopes()
-                ->with(['applicantBatches.batch'])
-                ->get();
+            return null;
         }
 
         // 3. Score candidates by matching DOB, Batch Number, and Name tokens
@@ -94,7 +109,7 @@ class VerifyClaimAction
                 continue;
             }
 
-            // Check Batch Number strictly if provided by user
+            // Verify Batch Number in PHP (double safety check)
             if (!empty($dto->batchNumber)) {
                 $targetBatchNumber = (string) $dto->batchNumber;
 
@@ -104,19 +119,17 @@ class VerifyClaimAction
                         return false;
                     }
 
-                    // Direct match on batch_number / batch_no column
                     $dbBatchNum = preg_replace('/\D/', '', (string) ($batch->batch_number ?? $batch->batch_no ?? ''));
                     if ($dbBatchNum !== '' && $dbBatchNum === $targetBatchNumber) {
                         return true;
                     }
 
-                    // Extract numbers from batch name (e.g. "Batch 47" -> "47")
                     $digitsFromName = preg_replace('/\D/', '', (string) ($batch->name ?? $batch->batch_name ?? ''));
                     return $digitsFromName !== '' && $digitsFromName === $targetBatchNumber;
                 });
 
                 if (!$batchMatches) {
-                    continue; // Skip candidate if batch number does not match
+                    continue; // Skip orphan or non-matching records
                 }
             }
 
@@ -141,7 +154,7 @@ class VerifyClaimAction
 
             if ($allTokensMatch) {
                 $matchedApplicant = $applicant;
-                break;
+                break; // Found the best matching record
             }
         }
 
