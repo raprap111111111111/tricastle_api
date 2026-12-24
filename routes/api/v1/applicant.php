@@ -54,4 +54,11 @@ Route::prefix('applicants/{applicant}')
 
         Route::patch('transfer', [ApplicantController::class, 'transfer'])
             ->name('applicants.transfer');
+
+        // ─── Portal Account Management ───────────────────────────────────────
+        Route::get('portal-account', [ApplicantController::class, 'portalAccount'])
+            ->name('applicants.portal-account');
+
+        Route::post('reset-portal-password', [ApplicantController::class, 'resetPortalPassword'])
+            ->name('applicants.reset-portal-password');
     });

@@ -79,6 +79,7 @@ class ApplicantController extends Controller
             'applicantBatches.batch',
             'applicantBatches.processedBy',
             'currentDocuments.documentType',
+            'portalAccount',
         ]);
 
         return $this->responseSuccess(
@@ -327,5 +328,109 @@ class ApplicantController extends Controller
             new ApplicantResource($updatedApplicant),
             "Applicant {$updatedApplicant->applicant_code} accepted successfully. Portal account is now active."
         );
+    }
+
+    // ═══════════════════════════════════════════════════════
+// Portal Account Management (Admin)
+// ═══════════════════════════════════════════════════════
+
+    /**
+     * GET /api/v1/applicants/{applicant}/portal-account
+     * View an applicant's portal account details.
+     */
+    public function portalAccount(Applicant $applicant): JsonResponse
+    {
+        $account = \App\Models\ApplicantPortalAccount::withTrashed()
+            ->where('applicant_id', $applicant->id)
+            ->first();
+
+        return $this->responseSuccess([
+            'applicant' => [
+                'id'         => $applicant->id,
+                'name'       => $applicant->full_name,
+                'code'       => $applicant->applicant_code,
+                'email'      => $applicant->email,
+            ],
+            'has_account' => $account !== null,
+            'account' => $account ? [
+                'id'            => $account->id,
+                'email'         => $account->email,
+                'status'        => $account->status,
+                'is_trashed'    => $account->trashed(),
+                'last_login_at' => $account->last_login_at?->toDateTimeString(),
+                'created_at'    => $account->created_at?->toDateTimeString(),
+            ] : null,
+        ], 'Portal account retrieved successfully');
+    }
+
+    /**
+     * POST /api/v1/applicants/{applicant}/reset-portal-password
+     * Admin sets/updates the applicant's portal email + password.
+     * If no password is provided, a random one is generated.
+     */
+    /**
+     * POST /api/v1/applicants/{applicant}/reset-portal-password
+     * Admin sets/updates the applicant's portal email + password.
+     * If no password is provided, a random one is generated.
+     */
+    public function resetPortalPassword(Request $request, Applicant $applicant): JsonResponse
+    {
+        // Sanitize input: treat empty string password as null so auto-generation works
+        $passwordInput = $request->filled('password') ? trim((string) $request->input('password')) : null;
+
+        $request->validate([
+            'email'    => ['nullable', 'email', 'max:255'],
+            'password' => ['nullable', 'string', 'min:8'],
+        ]);
+
+        $newEmail = strtolower(trim($request->input('email') ?? $applicant->email));
+        $newPassword = $passwordInput ?: \Illuminate\Support\Str::password(12, true, true, false);
+
+        // 1. Clean up / transfer any existing account holding this email for OTHER applicant IDs
+        // to prevent SQL 1062 unique constraint collision
+        \App\Models\ApplicantPortalAccount::withTrashed()
+            ->where('email', $newEmail)
+            ->where('applicant_id', '!=', $applicant->id)
+            ->forceDelete();
+
+        // 2. Find or create the portal account for THIS applicant
+        $account = \App\Models\ApplicantPortalAccount::withTrashed()
+            ->where('applicant_id', $applicant->id)
+            ->first();
+
+        if (!$account) {
+            $account = new \App\Models\ApplicantPortalAccount();
+            $account->applicant_id = $applicant->id;
+        }
+
+        if ($account->trashed()) {
+            $account->restore();
+        }
+
+        $account->email = $newEmail;
+        $account->password = $newPassword; // Cast automatically hashes this
+        $account->status = 'active';
+        $account->save();
+
+        // 3. Revoke any previous access tokens
+        $account->tokens()->delete();
+
+        // 4. Sync real email to applicant record if applicant email is missing or placeholder
+        $isPlaceholder = empty($applicant->email)
+            || str_contains($applicant->email, 'tricastle')
+            || str_contains($applicant->email, 'legacy')
+            || str_contains($applicant->email, 'dummy');
+
+        if ($isPlaceholder) {
+            $applicant->update(['email' => $newEmail]);
+        }
+
+        return $this->responseSuccess([
+            'account' => [
+                'email'         => $account->email,
+                'temp_password' => $newPassword,
+                'status'        => $account->status,
+            ],
+        ], 'Portal account credentials updated successfully');
     }
 }
