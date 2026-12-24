@@ -11,6 +11,7 @@ use App\Models\ApplicantPortalAccount;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 
 class PortalAuthController extends Controller
@@ -88,15 +89,19 @@ class PortalAuthController extends Controller
     /**
      * POST /api/v1/portal/register
      */
-    public function register(Request $request)
+     public function register(Request $request)
     {
         $data = $request->validate([
-            'first_name'            => ['required', 'string', 'max:100'],
-            'middle_name'           => ['nullable', 'string', 'max:100'],
-            'last_name'             => ['required', 'string', 'max:100'],
-            'date_of_birth'         => ['required', 'date'],
-            'email'                 => ['required', 'email', 'unique:applicant_portal_accounts,email'],
-            'password'              => ['required', 'string', 'min:8', 'confirmed'],
+            'first_name'    => ['required', 'string', 'max:100'],
+            'middle_name'   => ['nullable', 'string', 'max:100'],
+            'last_name'     => ['required', 'string', 'max:100'],
+            'date_of_birth' => ['required', 'date'],
+            'email'         => [
+                'required', 
+                'email', 
+                Rule::unique('applicant_portal_accounts', 'email')->whereNull('deleted_at'), // 👈 IGNORES SOFT DELETED ACCOUNTS
+            ],
+            'password'      => ['required', 'string', 'min:8', 'confirmed'],
         ]);
 
         $dto = new VerifyClaimDTO(
@@ -131,7 +136,14 @@ class PortalAuthController extends Controller
             'status'       => 'active',
         ]);
 
-        if (empty($applicant->email)) {
+        // Overwrite if empty OR if applicant currently has a system-generated placeholder email
+        $isGeneratedEmail = empty($applicant->email) 
+            || str_contains($applicant->email, 'tricastle') 
+            || str_contains($applicant->email, 'dummy')
+            || str_contains($applicant->email, 'placeholder')
+            || str_contains($applicant->email, 'legacy');
+
+        if ($isGeneratedEmail) {
             $applicant->update(['email' => $data['email']]);
         }
 
