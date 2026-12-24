@@ -366,71 +366,102 @@ class ApplicantController extends Controller
     /**
      * POST /api/v1/applicants/{applicant}/reset-portal-password
      * Admin sets/updates the applicant's portal email + password.
-     * If no password is provided, a random one is generated.
-     */
-    /**
-     * POST /api/v1/applicants/{applicant}/reset-portal-password
-     * Admin sets/updates the applicant's portal email + password.
-     * If no password is provided, a random one is generated.
      */
     public function resetPortalPassword(Request $request, Applicant $applicant): JsonResponse
     {
-        // Sanitize input: treat empty string password as null so auto-generation works
-        $passwordInput = $request->filled('password') ? trim((string) $request->input('password')) : null;
+        try {
+            $passwordInput = $request->filled('password') ? trim((string) $request->input('password')) : null;
 
-        $request->validate([
-            'email'    => ['nullable', 'email', 'max:255'],
-            'password' => ['nullable', 'string', 'min:8'],
-        ]);
+            $request->validate([
+                'email'    => ['nullable', 'email', 'max:255'],
+                'password' => ['nullable', 'string', 'min:8'],
+            ]);
 
-        $newEmail = strtolower(trim($request->input('email') ?? $applicant->email));
-        $newPassword = $passwordInput ?: \Illuminate\Support\Str::password(12, true, true, false);
+            // 1. Resolve target email
+            $newEmail = strtolower(trim((string) ($request->input('email') ?: $applicant->email)));
 
-        // 1. Clean up / transfer any existing account holding this email for OTHER applicant IDs
-        // to prevent SQL 1062 unique constraint collision
-        \App\Models\ApplicantPortalAccount::withTrashed()
-            ->where('email', $newEmail)
-            ->where('applicant_id', '!=', $applicant->id)
-            ->forceDelete();
+            if (empty($newEmail)) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Applicant does not have an email address. Please enter an email.',
+                ], 422);
+            }
 
-        // 2. Find or create the portal account for THIS applicant
-        $account = \App\Models\ApplicantPortalAccount::withTrashed()
-            ->where('applicant_id', $applicant->id)
-            ->first();
+            // 2. Generate random password if none provided
+            if (!empty($passwordInput)) {
+                $newPassword = $passwordInput;
+            } else {
+                $chars = '23456789abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ!@#$%';
+                $newPassword = substr(str_shuffle(str_repeat($chars, 3)), 0, 12);
+            }
 
-        if (!$account) {
-            $account = new \App\Models\ApplicantPortalAccount();
-            $account->applicant_id = $applicant->id;
+            \Illuminate\Support\Facades\DB::transaction(function () use ($applicant, $newEmail, $newPassword) {
+                // 3. Free unique index in APPLICANTS table if held by another record/orphan
+                $conflictingApplicants = \App\Models\Applicant::withTrashed()
+                    ->where('email', $newEmail)
+                    ->where('id', '!=', $applicant->id)
+                    ->get();
+
+                foreach ($conflictingApplicants as $otherApp) {
+                    $otherApp->email = "merged+{$otherApp->id}+" . $otherApp->email;
+                    $otherApp->save();
+                }
+
+                // 4. Free unique index in APPLICANT_PORTAL_ACCOUNTS table
+                $conflictingAccounts = \App\Models\ApplicantPortalAccount::withTrashed()
+                    ->where('email', $newEmail)
+                    ->where('applicant_id', '!=', $applicant->id)
+                    ->get();
+
+                foreach ($conflictingAccounts as $conflict) {
+                    $conflict->email = "conflict+{$conflict->id}+" . $conflict->email;
+                    $conflict->save();
+                    $conflict->delete();
+                }
+
+                // 5. Update master applicant record email
+                $applicant->update(['email' => $newEmail]);
+
+                // 6. Find or create portal account for this applicant
+                $account = \App\Models\ApplicantPortalAccount::withTrashed()
+                    ->where('applicant_id', $applicant->id)
+                    ->first();
+
+                if (!$account) {
+                    $account = new \App\Models\ApplicantPortalAccount();
+                    $account->applicant_id = $applicant->id;
+                } elseif ($account->trashed()) {
+                    $account->restore();
+                }
+
+                $account->email = $newEmail;
+                $account->password = $newPassword; // Cast automatically hashes this
+                $account->status = 'active';
+                $account->save();
+
+                // 7. Revoke previous tokens
+                try {
+                    if (method_exists($account, 'tokens')) {
+                        $account->tokens()->delete();
+                    }
+                } catch (\Throwable) {
+                    // Ignore if tokens table is empty
+                }
+            });
+
+            return $this->responseSuccess([
+                'account' => [
+                    'email'         => $newEmail,
+                    'temp_password' => $newPassword,
+                    'status'        => 'active',
+                ],
+            ], 'Portal account credentials updated successfully');
+        } catch (\Throwable $e) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Failed to reset credentials: ' . $e->getMessage(),
+                'file'    => basename($e->getFile()) . ':' . $e->getLine(),
+            ], 500);
         }
-
-        if ($account->trashed()) {
-            $account->restore();
-        }
-
-        $account->email = $newEmail;
-        $account->password = $newPassword; // Cast automatically hashes this
-        $account->status = 'active';
-        $account->save();
-
-        // 3. Revoke any previous access tokens
-        $account->tokens()->delete();
-
-        // 4. Sync real email to applicant record if applicant email is missing or placeholder
-        $isPlaceholder = empty($applicant->email)
-            || str_contains($applicant->email, 'tricastle')
-            || str_contains($applicant->email, 'legacy')
-            || str_contains($applicant->email, 'dummy');
-
-        if ($isPlaceholder) {
-            $applicant->update(['email' => $newEmail]);
-        }
-
-        return $this->responseSuccess([
-            'account' => [
-                'email'         => $account->email,
-                'temp_password' => $newPassword,
-                'status'        => $account->status,
-            ],
-        ], 'Portal account credentials updated successfully');
     }
 }
